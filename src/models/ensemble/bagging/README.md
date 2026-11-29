@@ -104,4 +104,4 @@ sequential bootstrap uses the landed strict-`f32` sampler. Accepted evidence:
 - [S10a acceptance under the revised numerical scope](https://github.com/Skybrique/seqvex/issues/106#issuecomment-7241327534),
   tied to `3989895` and landed at `fcd9d11`.
 
-Full #106 acceptance remains pending S10b validation and independent review.
+See the [S10b acceptance record](https://github.com/Skybrique/seqvex/issues/106#issuecomment-7249204209) for the accepted scope and verification evidence.

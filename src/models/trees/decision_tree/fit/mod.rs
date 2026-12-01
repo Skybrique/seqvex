@@ -1196,26 +1196,12 @@ fn partition_rows<T: Scalar, R: FeatureRow<T>>(
     feature_index: usize,
     threshold: T,
 ) -> usize {
-    let mut left_count = 0usize;
-    for &row in &rows[start..end] {
-        if features[row].feature(feature_index) <= threshold {
-            left_count += 1;
-        }
-    }
-    let mid = start + left_count;
     scratch.clear();
     scratch.resize(end - start, 0usize);
-    let mut left = 0usize;
-    let mut right = left_count;
-    for &row in &rows[start..end] {
-        if features[row].feature(feature_index) <= threshold {
-            scratch[left] = row;
-            left += 1;
-        } else {
-            scratch[right] = row;
-            right += 1;
-        }
-    }
-    rows[start..end].copy_from_slice(scratch);
-    mid
+    start
+        + crate::models::trees::support::stable_partition(
+            &mut rows[start..end],
+            &mut scratch[..end - start],
+            |row| features[row].feature(feature_index) <= threshold,
+        )
 }

@@ -4,6 +4,7 @@ use std::fmt;
 
 use crate::foundation::numerical::{Vector, Vector64};
 use crate::foundation::observation::Observation;
+use crate::models::aggregate::{mean_f32, mean_f64};
 use crate::models::trees::decision_tree::{
     DecisionTree, DecisionTree64, DecisionTreeError, TreeFitConfig, TreeFitError,
     TreeServingConversionError, TreeUnderflowPolicy, fit_tree_f32, fit_tree_f64,
@@ -12,8 +13,8 @@ use crate::preprocessing::sampling::SampleUnit;
 
 use super::{
     AggregationStage, BaggingError, BaggingSpec, MemberPredictCause, PredictionError, RowError,
-    assemble_candidate, mean::mean_f32, mean::mean_f64, publish_batch, retain_tree32,
-    retain_tree64, validate_row_32, validate_row_64, validate_units,
+    assemble_candidate, publish_batch, retain_tree32, retain_tree64, validate_row_32,
+    validate_row_64, validate_units,
 };
 
 /// Tree-bag fit or prediction failure.

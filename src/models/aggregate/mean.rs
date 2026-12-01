@@ -184,18 +184,21 @@ macro_rules! mean_impl {
                 }
             }
 
-            fn pairwise_exact_zero(predictions: &[$ty]) -> bool {
-                let mut used = vec![false; predictions.len()];
+            fn pairwise_exact_zero_with(predictions: &[$ty], markers: &mut [u8]) -> bool {
+                let markers = &mut markers[..predictions.len()];
+                // The caller may reuse one buffer across batch rows; reset exactly
+                // the used prefix immediately before the witness runs.
+                markers.fill(0);
                 for i in 0..predictions.len() {
-                    if used[i] || predictions[i] == 0.0 {
+                    if markers[i] != 0 || predictions[i] == 0.0 {
                         continue;
                     }
                     let target = predictions[i].to_bits() ^ SIGN_MASK;
                     let mut found = false;
                     for j in 0..predictions.len() {
-                        if i != j && !used[j] && predictions[j].to_bits() == target {
-                            used[i] = true;
-                            used[j] = true;
+                        if i != j && markers[j] == 0 && predictions[j].to_bits() == target {
+                            markers[i] = 1;
+                            markers[j] = 1;
                             found = true;
                             break;
                         }
@@ -252,6 +255,7 @@ macro_rules! mean_impl {
             pub(super) fn mean(
                 predictions: &[$ty],
                 #[cfg(test)] mut observe: Option<&mut dyn FnMut(MeanObservation)>,
+                markers: Option<&mut [u8]>,
             ) -> Result<$ty, MeanError> {
                 if predictions.is_empty() {
                     return Err(MeanError::MeanCancellation);
@@ -268,7 +272,17 @@ macro_rules! mean_impl {
                 if all_nonzero_subnormal(predictions) {
                     return signed_subnormal(predictions);
                 }
-                if pairwise_exact_zero(predictions) {
+                let mut owned_markers;
+                let witness_markers: &mut [u8] = match markers {
+                    Some(markers) => markers
+                        .get_mut(..predictions.len())
+                        .ok_or(MeanError::MeanCancellation)?,
+                    None => {
+                        owned_markers = vec![0u8; predictions.len()];
+                        owned_markers.as_mut_slice()
+                    }
+                };
+                if pairwise_exact_zero_with(predictions, witness_markers) {
                     return Ok(zero_for(predictions));
                 }
 
@@ -373,7 +387,7 @@ macro_rules! mean_impl {
                     let mut events = Vec::new();
                     let result = {
                         let mut push = |event| events.push(event);
-                        mean(values, Some(&mut push))
+                        mean(values, Some(&mut push), None)
                     };
                     (result, events)
                 }
@@ -516,6 +530,21 @@ pub(crate) fn mean_f64(predictions: &[f64]) -> Result<f64, MeanError> {
         predictions,
         #[cfg(test)]
         None,
+        None,
+    )
+}
+
+/// Checked f64 mean using caller-supplied marker scratch.
+///
+/// `markers` must be at least `predictions.len()` bytes. The exact-zero
+/// witness resets exactly that prefix before running, so one buffer can be
+/// reused across batch rows.
+pub(crate) fn mean_f64_with(predictions: &[f64], markers: &mut [u8]) -> Result<f64, MeanError> {
+    f64_impl::mean(
+        predictions,
+        #[cfg(test)]
+        None,
+        Some(markers),
     )
 }
 
@@ -524,6 +553,17 @@ pub(crate) fn mean_f32(predictions: &[f32]) -> Result<f32, MeanError> {
         predictions,
         #[cfg(test)]
         None,
+        None,
+    )
+}
+
+/// Checked f32 mean using caller-supplied marker scratch.
+pub(crate) fn mean_f32_with(predictions: &[f32], markers: &mut [u8]) -> Result<f32, MeanError> {
+    f32_impl::mean(
+        predictions,
+        #[cfg(test)]
+        None,
+        Some(markers),
     )
 }
 
@@ -704,5 +744,21 @@ mod tests {
             mean_f32(&[1.0, -1.0 + 2f32.powi(-16)]).unwrap(),
             2f32.powi(-17)
         );
+    }
+
+    #[test]
+    fn reused_marker_scratch_is_reset_before_the_witness() {
+        // Mark every slot with a first exact-zero witness, then reuse the same
+        // buffer for a row that is not an exact-zero cancellation. Without the
+        // reset the dirty markers would skip every slot and return a false zero.
+        let mut markers = [0u8; 4];
+        assert_eq!(
+            mean_f32_with(&[2.0, -2.0, 4.0, -4.0], &mut markers)
+                .unwrap()
+                .to_bits(),
+            0
+        );
+        let value = mean_f32_with(&[2.0, -2.0, 3.0], &mut markers[..3]).unwrap();
+        assert_eq!(value, 1.0);
     }
 }

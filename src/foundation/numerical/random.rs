@@ -12,12 +12,31 @@ use std::error::Error;
 use std::fmt;
 use std::num::NonZeroU64;
 
+use rand::Rng;
 use rand::SeedableRng;
 use rand::TryRng;
 use rand::distr::Distribution;
 use rand::distr::Uniform;
 use rand::rngs::ChaCha12Rng;
 use rand::rngs::SysRng;
+
+/// Result of a capped integer draw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CappedDraw {
+    /// Accepted index in `[0, upper)`.
+    pub index: u64,
+    /// Raw 64-bit words consumed, including rejected attempts.
+    pub attempts: u32,
+}
+
+/// Failure of a capped integer draw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CappedDrawError {
+    /// The fixed 32-word per-request rejection cap was reached.
+    RejectionCapExceeded,
+    /// No raw attempt was available under the caller's remaining budget.
+    AttemptsUnavailable,
+}
 
 /// Opaque source retained for an operating-system entropy failure.
 type EntropySource = Box<dyn Error + Send + Sync + 'static>;
@@ -122,6 +141,28 @@ impl RandomGenerator {
         distribution.sample(&mut self.rng)
     }
 
+    /// Draws one uniformly distributed index in `[0, upper)` with an explicit
+    /// attempt cap, reporting how many raw 64-bit words were consumed.
+    ///
+    /// This uses the same Lemire multiply-and-reject law as
+    /// [`Self::draw_u64_below`], so an accepted index and the subsequent stream
+    /// match the dependency's integer sampler. `allowed_attempts` is clamped to
+    /// the fixed 32-word rejection cap. A success on the last allowed attempt is
+    /// admitted; exhaustion is reported only after that attempt is rejected.
+    pub(crate) fn draw_u64_below_capped(
+        &mut self,
+        upper: NonZeroU64,
+        allowed_attempts: u32,
+    ) -> Result<CappedDraw, CappedDrawError> {
+        capped_draw_with(|| self.next_raw(), upper, allowed_attempts)
+    }
+
+    /// Private raw-word seam. `StandardUniform<u64>` also draws through
+    /// `next_u64`, so stream positions stay comparable.
+    fn next_raw(&mut self) -> u64 {
+        self.rng.next_u64()
+    }
+
     fn from_entropy_source(
         mut fill: impl FnMut(&mut [u8; 32]) -> Result<(), EntropySource>,
     ) -> Result<Self, RandomError> {
@@ -133,11 +174,41 @@ impl RandomGenerator {
     }
 }
 
+const REJECTION_CAP: u32 = 32;
+
+fn capped_draw_with<F: FnMut() -> u64>(
+    mut next_raw: F,
+    upper: NonZeroU64,
+    allowed_attempts: u32,
+) -> Result<CappedDraw, CappedDrawError> {
+    let range = upper.get();
+    let threshold = range.wrapping_neg() % range;
+    let allowed = allowed_attempts.min(REJECTION_CAP);
+    if allowed == 0 {
+        return Err(CappedDrawError::AttemptsUnavailable);
+    }
+    for attempt in 1..=allowed {
+        let product = (next_raw() as u128) * (range as u128);
+        let low = product as u64;
+        let high = (product >> 64) as u64;
+        if low >= threshold {
+            return Ok(CappedDraw {
+                index: high,
+                attempts: attempt,
+            });
+        }
+    }
+    if allowed == REJECTION_CAP {
+        Err(CappedDrawError::RejectionCapExceeded)
+    } else {
+        Err(CappedDrawError::AttemptsUnavailable)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::error::Error;
-
     #[derive(Debug)]
     struct SeamError(&'static str);
 
@@ -190,5 +261,70 @@ mod tests {
             generator.uniform_range(f32::NAN, 1.0),
             Err(RandomError::InvalidRange)
         ));
+    }
+
+    #[test]
+    fn capped_draw_matches_power_of_two_and_rejecting_streams() {
+        let power = NonZeroU64::new(1u64 << 53).unwrap();
+        let mut capped = RandomGenerator::from_seed(7);
+        let mut direct = RandomGenerator::from_seed(7);
+        let draw = capped.draw_u64_below_capped(power, 32).unwrap();
+        assert_eq!(draw.attempts, 1);
+        assert_eq!(draw.index, direct.draw_u64_below(power));
+        assert_eq!(capped.next_raw(), direct.next_raw());
+
+        let bound = NonZeroU64::new((1u64 << 63) + 1).unwrap();
+        let seed = (0..4096u64)
+            .find(|&seed| {
+                RandomGenerator::from_seed(seed)
+                    .draw_u64_below_capped(bound, 32)
+                    .is_ok_and(|draw| draw.attempts >= 2)
+            })
+            .expect("a seed rejects once within 4096");
+
+        let mut capped = RandomGenerator::from_seed(seed);
+        let mut direct = RandomGenerator::from_seed(seed);
+        let draw = capped.draw_u64_below_capped(bound, 32).unwrap();
+        assert!(draw.attempts >= 2);
+        assert_eq!(draw.index, direct.draw_u64_below(bound));
+        assert_eq!(capped.next_raw(), direct.next_raw());
+    }
+
+    #[test]
+    fn capped_draw_attempts_and_exhaustion_are_exact() {
+        let bound = NonZeroU64::new(3).unwrap();
+        let mut words = [0u64, 1u64].into_iter();
+        let draw = capped_draw_with(|| words.next().unwrap(), bound, 2).unwrap();
+        assert_eq!(
+            draw,
+            CappedDraw {
+                index: 0,
+                attempts: 2
+            }
+        );
+
+        let mut zeros = std::iter::repeat(0u64);
+        assert_eq!(
+            capped_draw_with(|| zeros.next().unwrap(), bound, 32),
+            Err(CappedDrawError::RejectionCapExceeded)
+        );
+        assert_eq!(
+            capped_draw_with(|| zeros.next().unwrap(), bound, 5),
+            Err(CappedDrawError::AttemptsUnavailable)
+        );
+
+        let mut called = false;
+        assert_eq!(
+            capped_draw_with(
+                || {
+                    called = true;
+                    0
+                },
+                bound,
+                0
+            ),
+            Err(CappedDrawError::AttemptsUnavailable)
+        );
+        assert!(!called, "a zero-attempt request must consume no words");
     }
 }

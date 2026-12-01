@@ -244,7 +244,7 @@ impl<const N: usize> Buffer<N> {
         }
         let out_len = self.len - limb_shift;
         debug_assert!(out_len <= M);
-        for index in 0..out_len {
+        for (index, slot) in out.limbs[..out_len].iter_mut().enumerate() {
             let source = index + limb_shift;
             let low = self.limbs[source] >> bit_shift;
             let high = if bit_shift == 0 || source + 1 >= self.len {
@@ -252,7 +252,7 @@ impl<const N: usize> Buffer<N> {
             } else {
                 self.limbs[source + 1] << (64 - bit_shift)
             };
-            out.limbs[index] = low | high;
+            *slot = low | high;
         }
         out.len = out_len;
         out.normalize();

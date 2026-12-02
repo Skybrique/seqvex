@@ -870,7 +870,7 @@ fn train_with_script<P: Profile, R: FeatureRow<P>>(
             }
 
             let candidate_score_charge = score_charge(w_k);
-            let scan_charge = (count as u64) * (1 + u64::from(w_k));
+            let scan_charge = (count as u64) * (1 + 4 * u64::from(w_k));
             let mut best: Option<(u64, usize, P)> = None;
             for &feature in &selected {
                 let draw_index = draw.draw(1u64 << P::PARAMS.precision, member, task.path)?;
@@ -1040,10 +1040,10 @@ mod tests {
     }
 
     #[test]
-    fn four_row_ledger_is_313_with_28_row_visits() {
+    fn four_row_ledger_is_349_with_28_row_visits() {
         let (features, targets) = four_row();
         let mut spec = ExtraTreesSpec::new(1, 1, 2, 1, 0, 0);
-        spec.limits.max_work = 313;
+        spec.limits.max_work = 349;
         let mut script = VecDeque::from(vec![1u64 << 23]);
         let output =
             train_scripted::<f32, Vector>(&features, &targets, &spec, &mut script).unwrap();
@@ -1056,7 +1056,7 @@ mod tests {
             max_predictions: spec.max_predictions,
             report: output.report,
         };
-        assert_eq!(model.report().charged_work, 313);
+        assert_eq!(model.report().charged_work, 349);
         assert_eq!(model.report().row_visits, 28);
         assert_eq!(model.members().len(), 1);
         let tree = &model.members()[0];
@@ -1078,7 +1078,7 @@ mod tests {
         let (features, targets) = four_row();
         let mut spec = ExtraTreesSpec::new(1, 1, 2, 1, 0, 0);
         spec.limits.max_work = 11;
-        let mut script = VecDeque::new();
+        let mut script = VecDeque::from(vec![1u64 << 23]);
         let error =
             train_scripted::<f32, Vector>(&features, &targets, &spec, &mut script).unwrap_err();
         assert_eq!(
@@ -1090,13 +1090,62 @@ mod tests {
                 remaining: 3,
             }
         );
+        assert_eq!(script.len(), 1, "extrema fails before the threshold draw");
     }
 
     #[test]
-    fn budget_312_fails_at_the_right_leaf_finalization() {
+    fn budget_63_fails_at_the_scan_preflight() {
         let (features, targets) = four_row();
         let mut spec = ExtraTreesSpec::new(1, 1, 2, 1, 0, 0);
-        spec.limits.max_work = 312;
+        spec.limits.max_work = 63;
+        let mut script = VecDeque::from(vec![1u64 << 23]);
+        let error =
+            train_scripted::<f32, Vector>(&features, &targets, &spec, &mut script).unwrap_err();
+        assert_eq!(
+            error,
+            ExtraTreesFitError::FitBudgetExhausted {
+                member: 0,
+                path: 1,
+                required: 52,
+                remaining: 51,
+            }
+        );
+        assert!(
+            script.is_empty(),
+            "the threshold draw is consumed before the scan charge"
+        );
+    }
+
+    #[test]
+    fn budget_64_fails_at_the_score_preflight_after_64_charged_units() {
+        let (features, targets) = four_row();
+        let mut spec = ExtraTreesSpec::new(1, 1, 2, 1, 0, 0);
+        spec.limits.max_work = 64;
+        let mut script = VecDeque::from(vec![1u64 << 23]);
+        let error =
+            train_scripted::<f32, Vector>(&features, &targets, &spec, &mut script).unwrap_err();
+        // Admission/target/extrema (12) + scan (52) = 64 charged units; the
+        // failed score preflight adds zero and requires the full 262.
+        assert_eq!(
+            error,
+            ExtraTreesFitError::FitBudgetExhausted {
+                member: 0,
+                path: 1,
+                required: 262,
+                remaining: 0,
+            }
+        );
+        assert!(
+            script.is_empty(),
+            "the threshold draw is consumed before the score charge"
+        );
+    }
+
+    #[test]
+    fn budget_348_fails_at_the_right_leaf_finalization() {
+        let (features, targets) = four_row();
+        let mut spec = ExtraTreesSpec::new(1, 1, 2, 1, 0, 0);
+        spec.limits.max_work = 348;
         let mut script = VecDeque::from(vec![1u64 << 23]);
         let error =
             train_scripted::<f32, Vector>(&features, &targets, &spec, &mut script).unwrap_err();
@@ -1112,10 +1161,10 @@ mod tests {
     }
 
     #[test]
-    fn retry_at_313_reproduces_the_fitted_bits() {
+    fn retry_at_349_reproduces_the_fitted_bits() {
         let (features, targets) = four_row();
         let mut exact = ExtraTreesSpec::new(1, 1, 2, 1, 0, 0);
-        exact.limits.max_work = 313;
+        exact.limits.max_work = 349;
         let mut script = VecDeque::from(vec![1u64 << 23]);
         let first =
             train_scripted::<f32, Vector>(&features, &targets, &exact, &mut script).unwrap();
@@ -1131,17 +1180,17 @@ mod tests {
     fn admission_is_charged_once_for_multiple_members() {
         let (features, targets) = four_row();
         let mut exact = ExtraTreesSpec::new(2, 1, 2, 1, 0, 0);
-        exact.limits.max_work = 622;
+        exact.limits.max_work = 694;
         let mut script = VecDeque::from(vec![1u64 << 23, 1u64 << 23]);
         let output =
             train_scripted::<f32, Vector>(&features, &targets, &exact, &mut script).unwrap();
-        assert_eq!(output.report.charged_work, 622);
+        assert_eq!(output.report.charged_work, 694);
         assert_eq!(output.report.row_visits, 52);
         assert_eq!(output.draw, DrawCounters { logical: 2, raw: 2 });
         assert_eq!(output.members.len(), 2);
 
         let mut short = exact;
-        short.limits.max_work = 621;
+        short.limits.max_work = 693;
         let mut script = VecDeque::from(vec![1u64 << 23, 1u64 << 23]);
         let error =
             train_scripted::<f32, Vector>(&features, &targets, &short, &mut script).unwrap_err();
@@ -1154,6 +1203,134 @@ mod tests {
                 remaining: 2,
             }
         );
+    }
+
+    #[test]
+    fn envelope_predecessor_ledgers_match_4w() {
+        let features = rows_x(&[0.0, 1.0]);
+        let envelope = 2f32.powi(40);
+        let predecessor = f32::from_bits(envelope.to_bits() - 1);
+        let targets = [envelope, predecessor];
+        let mut spec = ExtraTreesSpec::new(1, 1, 1, 1, 0, 0);
+        spec.limits.max_work = 408;
+        let mut script = VecDeque::from(vec![0]);
+        let output =
+            train_scripted::<f32, Vector>(&features, &targets, &spec, &mut script).unwrap();
+        assert_eq!(output.report.charged_work, 408);
+        assert_eq!(output.report.row_visits, 14);
+        assert_eq!(
+            output.members[0]
+                .predict(&Vector::from_slice(&[0.0]))
+                .unwrap()
+                .to_bits(),
+            envelope.to_bits()
+        );
+        assert_eq!(
+            output.members[0]
+                .predict(&Vector::from_slice(&[1.0]))
+                .unwrap()
+                .to_bits(),
+            predecessor.to_bits()
+        );
+
+        let features64 = vec![Vector64::from_slice(&[0.0]), Vector64::from_slice(&[1.0])];
+        let envelope64 = 2f64.powi(400);
+        let predecessor64 = f64::from_bits(envelope64.to_bits() - 1);
+        let targets64 = [envelope64, predecessor64];
+        let mut spec64 = ExtraTreesSpec::new(1, 1, 1, 1, 0, 0);
+        spec64.limits.max_work = 4_148;
+        let mut script64 = VecDeque::from(vec![0]);
+        let output64 =
+            train_scripted::<f64, Vector64>(&features64, &targets64, &spec64, &mut script64)
+                .unwrap();
+        assert_eq!(output64.report.charged_work, 4_148);
+        assert_eq!(output64.report.row_visits, 14);
+        assert_eq!(
+            output64.members[0]
+                .predict(&Vector64::from_slice(&[0.0]))
+                .unwrap()
+                .to_bits(),
+            envelope64.to_bits()
+        );
+        assert_eq!(
+            output64.members[0]
+                .predict(&Vector64::from_slice(&[1.0]))
+                .unwrap()
+                .to_bits(),
+            predecessor64.to_bits()
+        );
+    }
+
+    #[test]
+    fn mixed_sign_cancellation_ledgers_match_4w() {
+        let features = rows_x(&[0.0, 0.0, 1.0, 1.0]);
+        let envelope = 2f32.powi(40);
+        let targets = [envelope, -envelope, envelope, 0.0];
+        let mut spec = ExtraTreesSpec::new(1, 1, 2, 1, 0, 0);
+        spec.limits.max_work = 464;
+        let mut script = VecDeque::from(vec![0]);
+        let output =
+            train_scripted::<f32, Vector>(&features, &targets, &spec, &mut script).unwrap();
+        assert_eq!(output.report.charged_work, 464);
+        assert_eq!(output.report.row_visits, 36);
+        assert_eq!(
+            output.members[0]
+                .predict(&Vector::from_slice(&[0.0]))
+                .unwrap()
+                .to_bits(),
+            0.0f32.to_bits()
+        );
+        assert_eq!(
+            output.members[0]
+                .predict(&Vector::from_slice(&[1.0]))
+                .unwrap()
+                .to_bits(),
+            (envelope / 2.0).to_bits()
+        );
+
+        let features64 = vec![
+            Vector64::from_slice(&[0.0]),
+            Vector64::from_slice(&[0.0]),
+            Vector64::from_slice(&[1.0]),
+            Vector64::from_slice(&[1.0]),
+        ];
+        let envelope64 = 2f64.powi(400);
+        let targets64 = [envelope64, -envelope64, envelope64, 0.0];
+        let mut spec64 = ExtraTreesSpec::new(1, 1, 2, 1, 0, 0);
+        spec64.limits.max_work = 4_364;
+        let mut script64 = VecDeque::from(vec![0]);
+        let output64 =
+            train_scripted::<f64, Vector64>(&features64, &targets64, &spec64, &mut script64)
+                .unwrap();
+        assert_eq!(output64.report.charged_work, 4_364);
+        assert_eq!(output64.report.row_visits, 36);
+        assert_eq!(
+            output64.members[0]
+                .predict(&Vector64::from_slice(&[0.0]))
+                .unwrap()
+                .to_bits(),
+            0.0f64.to_bits()
+        );
+        assert_eq!(
+            output64.members[0]
+                .predict(&Vector64::from_slice(&[1.0]))
+                .unwrap()
+                .to_bits(),
+            (envelope64 / 2.0).to_bits()
+        );
+    }
+
+    #[test]
+    fn f64_w1_aggregate_score_bound_is_76_against_96() {
+        let l = 2u64;
+        let f = 17u64;
+        let fixture_trace = 1u64 + 5 + 17 + 17 + 17;
+        let bound = 5 * l + (l * l + 5 * l) + 2 * f + (f + 1);
+        assert_eq!(fixture_trace, 57);
+        assert_eq!(bound, 76);
+        assert_eq!(super::score_charge(1), 96);
+        assert!(bound <= super::score_charge(1));
+        assert_ne!(fixture_trace, bound);
     }
 
     #[test]

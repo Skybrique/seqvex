@@ -763,6 +763,12 @@ mod tests {
     }
 
     #[test]
+    fn least_subnormal_f64_w1_is_below_the_half_denominator() {
+        // 2^-1074 is the least subnormal; the W=1 score path rounds to zero.
+        assert_eq!(score_f64(&[f64::from_bits(1)], &[0.0]), None);
+    }
+
+    #[test]
     fn weighted_gain_controls_round_up_to_eta() {
         let f32_left = [3.0f32 * 2f32.powi(-77); 4];
         let f32_right = [0.0f32; 4];

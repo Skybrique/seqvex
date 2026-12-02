@@ -90,18 +90,25 @@ not promise route equivalence.
 
 ## Budgets
 
-The fit is charged in weighted units (`2^30` by default): one row/feature visit
-or one 64-bit limb operation is one unit. Value/envelope admission is **one
-charged pass per fit**, before any member draws or tree work; the root label
-magnitude is computed there and reused across members. Caller limits above the
-hard ceilings (members, rows, features, depth, nodes, work, draws, retained
-bytes) are rejected with a typed error rather than clamped. `row_visits` is
-reported separately as a shape diagnostic. Preflights are performed before the
-work they fund, so a budget that is one unit short returns
-`FitBudgetExhausted { required, remaining, .. }`, produces no artifact, and
-leaves the active forest unchanged. RNG draws have their own counters: logical
-requests are checked before raw attempts, and the 32-word per-request rejection
-cap wins when it and the raw budget meet.
+The fit is charged in weighted units (`2^30` by default). A limb-position step
+includes fused per-position reads, arithmetic, and writes; repeated traversals
+count separately. Admission is **one row-level unit per row**, before any member
+draws or tree work; the root label magnitude is computed there and reused across
+members. The candidate scan charges `n_node · (1 + 4W_node)`; the existing score
+charge is unchanged. Caller limits above the hard ceilings (members, rows,
+features, depth, nodes, work, draws, retained bytes) are rejected with a typed
+error rather than clamped. `row_visits` is reported separately as a shape
+diagnostic. Preflights are performed before the work they fund, so a budget that
+is one unit short returns `FitBudgetExhausted { required, remaining, .. }`,
+produces no artifact, and leaves the active forest unchanged. RNG draws have
+their own counters: logical requests are checked before raw attempts, and the
+32-word per-request rejection cap wins when it and the raw budget meet.
+
+The cap is a bound on charged work, not on row count or tree shape. With the
+`4W` scan charge the A 32,768-row envelope shape is not covered (about `12,726`
+rows at `W=18` and `9,224` at `W=24` for the stated shape); C remains below
+`2^30`. A fit fails only when its actual `charged_work` exceeds its budget. The
+0.10 `1+W` totals, `313`/`622` ledgers, and 99.67 % figure are historical.
 
 The retained profile envelopes are `|y| <= 2^400` for A and `|y| <= 2^40` for C.
 Features need only be finite. These are admission bounds, not accuracy
@@ -118,10 +125,13 @@ whole-dataset fit from caller-held data and the recorded seed.
 ## Validation status
 
 Crate tests cover the exact-score fixtures (`0.25` in both widths, `η`, least
-normal, round-up/carry, `FU-1`, Case B′), the four-row `313`/`28` ledger, the
-budget-`11`/`312` preflights and retry, one-charge multi-member admission, the
-256/257 member boundary, structural ceiling rejections, profile-scratch size and
-active-limb reuse (narrow after wide), both depth-stopped leaf controls, RNG precedence, Profile B route change, late conversion failure and
-ordered serving failures. Independent mathematical evidence belongs to #120,
-chronological evaluation to #121, and release measurements to #122. This README
-does not claim those results.
+normal, round-up/carry, `FU-1`, Case B′), the four-row `349`/`28` ledger, the
+budget-`11`/`63`/`64`/`348` preflights and retry, the two-member `694`/`52` and
+`693` boundary, envelope `408`/`4,148`, mixed-sign `464`/`4,364`, the narrow
+f64 57-step trace / 76-step bound / 96 preflight, one-charge multi-member
+admission, the 256/257 member boundary, structural ceiling rejections,
+profile-scratch size and active-limb reuse (narrow after wide), both
+depth-stopped leaf controls, RNG precedence, Profile B route change, late
+conversion failure and ordered serving failures. Independent mathematical
+evidence belongs to #120, chronological evaluation to #121, and release
+measurements to #122. This README does not claim those results.

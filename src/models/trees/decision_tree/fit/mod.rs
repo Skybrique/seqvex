@@ -276,24 +276,7 @@ impl TreeFitResult64 {
         policy: TreeUnderflowPolicy,
     ) -> Result<DecisionTree, TreeServingConversionError> {
         let mut nodes = Vec::with_capacity(self.nodes.len());
-        for (index, node) in self.nodes.iter().enumerate() {
-            nodes.push(match node {
-                DecisionTreeNode64::Split {
-                    feature_index,
-                    threshold,
-                    left,
-                    right,
-                } => DecisionTreeNode::Split {
-                    feature_index: *feature_index,
-                    threshold: narrow(*threshold, policy, index, TreeServingField::Threshold)?,
-                    left: *left,
-                    right: *right,
-                },
-                DecisionTreeNode64::Leaf { value } => DecisionTreeNode::Leaf {
-                    value: narrow(*value, policy, index, TreeServingField::Leaf)?,
-                },
-            });
-        }
+        crate::models::trees::support::convert_nodes_into(&self.nodes, &mut nodes, policy)?;
         Ok(DecisionTree::from_validated_parts(
             self.feature_dimension,
             nodes,
@@ -334,33 +317,6 @@ impl TreeFitResult32 {
     pub fn into_predictor(self) -> DecisionTree {
         DecisionTree::from_validated_parts(self.feature_dimension, self.nodes)
     }
-}
-
-fn narrow(
-    value: f64,
-    policy: TreeUnderflowPolicy,
-    node: usize,
-    field: TreeServingField,
-) -> Result<f32, TreeServingConversionError> {
-    if !value.is_finite() {
-        return Err(TreeServingConversionError::SourceNonFinite { node, field });
-    }
-    if value.abs() > f32::MAX as f64 {
-        return Err(TreeServingConversionError::Overflow { node, field });
-    }
-    let narrowed = value as f32;
-    if narrowed.is_infinite() {
-        return Err(TreeServingConversionError::Overflow { node, field });
-    }
-    if narrowed == 0.0 && value != 0.0 {
-        return match policy {
-            TreeUnderflowPolicy::Reject => {
-                Err(TreeServingConversionError::Underflow { node, field })
-            }
-            TreeUnderflowPolicy::AllowLoss => Ok(if value.is_sign_negative() { -0.0 } else { 0.0 }),
-        };
-    }
-    Ok(narrowed)
 }
 
 // ---------------------------------------------------------------------------
@@ -1196,26 +1152,12 @@ fn partition_rows<T: Scalar, R: FeatureRow<T>>(
     feature_index: usize,
     threshold: T,
 ) -> usize {
-    let mut left_count = 0usize;
-    for &row in &rows[start..end] {
-        if features[row].feature(feature_index) <= threshold {
-            left_count += 1;
-        }
-    }
-    let mid = start + left_count;
     scratch.clear();
     scratch.resize(end - start, 0usize);
-    let mut left = 0usize;
-    let mut right = left_count;
-    for &row in &rows[start..end] {
-        if features[row].feature(feature_index) <= threshold {
-            scratch[left] = row;
-            left += 1;
-        } else {
-            scratch[right] = row;
-            right += 1;
-        }
-    }
-    rows[start..end].copy_from_slice(scratch);
-    mid
+    start
+        + crate::models::trees::support::stable_partition(
+            &mut rows[start..end],
+            &mut scratch[..end - start],
+            |row| features[row].feature(feature_index) <= threshold,
+        )
 }

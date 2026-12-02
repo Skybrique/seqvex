@@ -4,6 +4,7 @@ use std::fmt;
 
 use crate::foundation::numerical::{Vector, Vector64};
 use crate::foundation::observation::Observation;
+use crate::models::aggregate::{mean_f32, mean_f64};
 use crate::models::linear::ols::{
     FitConfig32, FitConfig64, FitError32, FitError64, LinearRegression, LinearRegression64,
     RegressionError, ServingConversionError, UnderflowPolicy, fit_f32, fit_f64,
@@ -12,8 +13,8 @@ use crate::preprocessing::sampling::SampleUnit;
 
 use super::{
     AggregationStage, BaggingError, BaggingSpec, MemberPredictCause, PredictionError, RowError,
-    assemble_candidate, mean::mean_f32, mean::mean_f64, publish_batch, retain_ols32, retain_ols64,
-    validate_row_32, validate_row_64, validate_units,
+    assemble_candidate, publish_batch, retain_ols32, retain_ols64, validate_row_32,
+    validate_row_64, validate_units,
 };
 
 /// OLS-bag fit or prediction failure.

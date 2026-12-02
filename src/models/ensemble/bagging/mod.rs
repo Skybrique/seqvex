@@ -10,11 +10,10 @@ use crate::preprocessing::sampling::{
 };
 
 mod decision_tree;
-mod mean;
 mod ols;
 
+pub use crate::models::aggregate::MeanError;
 pub use decision_tree::{DecisionTreeBag, DecisionTreeBag64, DecisionTreeBagError};
-pub use mean::MeanError;
 pub use ols::{OlsBag, OlsBag64, OlsBagError};
 
 /// Domain separator for bagging member seeds.
@@ -1268,7 +1267,7 @@ mod tests {
                 }
             },
             |value: &f64| value.is_finite(),
-            mean::mean_f64,
+            crate::models::aggregate::mean_f64,
         )
         .unwrap_err();
         match err {
@@ -1316,7 +1315,7 @@ mod tests {
                 }
             },
             |value: &f64| value.is_finite(),
-            mean::mean_f64,
+            crate::models::aggregate::mean_f64,
         )
         .unwrap_err();
         match err {
@@ -1371,7 +1370,7 @@ mod tests {
             |value: &f64| value.is_finite(),
             |predictions| {
                 events.borrow_mut().push(Event::Mean(predictions.to_vec()));
-                mean::mean_f64(predictions)
+                crate::models::aggregate::mean_f64(predictions)
             },
         )
         .unwrap_err();

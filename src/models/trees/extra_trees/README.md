@@ -133,5 +133,63 @@ admission, the 256/257 member boundary, structural ceiling rejections,
 profile-scratch size and active-limb reuse (narrow after wide), both
 depth-stopped leaf controls, RNG precedence, Profile B route change, late
 conversion failure and ordered serving failures. Independent mathematical
-evidence belongs to #120, chronological evaluation to #121, and release
-measurements to #122. This README does not claim those results.
+evidence belongs to #120 and release measurements to #122. The #121
+observed-data validation below is retrospective evidence on a revised historical
+series under modeled availability; it is not a benchmark and does not claim
+prediction superiority, vintage availability, or real-time delivery.
+
+### Observed-data validation
+
+The harness consumes a caller-supplied copy of the pinned Statsmodels annual
+sunspots CSV: header `YEAR,SUNACTIVITY`, 309 rows, 1700–2008, 2,944 bytes,
+SHA-256
+`f67889b1d9002cd5227f0e0ef54e35b419cdd85a31279adef6f73fb41e5c0a9b`.
+It refuses a file whose byte length, digest, header or year range differs, and
+refuses to reuse a non-empty output directory. Reproduce the run with:
+
+```bash
+mkdir -p target/issue-121
+run_dir=$(mktemp -d target/issue-121/sunspots.XXXXXX)
+curl --fail --location --output "$run_dir/sunspots.csv" \
+  https://raw.githubusercontent.com/statsmodels/statsmodels/1107ea567121b80f90562d6c72085eed7e882113/statsmodels/datasets/sunspots/sunspots.csv
+cargo run --locked --example extra_trees_sunspots -- \
+  "$run_dir/sunspots.csv" "$run_dir/results"
+```
+
+The harness writes evidence into the caller's output directory: `status.txt`
+and `manifest.txt` (run state, command, toolchain, input digest and source
+hash); `folds.csv`; per-fit/per-row records in `fit_bits.csv`, `metrics.csv`,
+`comparisons.csv`, `ab_metrics.csv`, `ab_diffs.csv`, `control_bits.csv` and
+`raw_predictions.csv`; seed-pooled `pooled.csv` and `pooled_summary.csv`; and
+`controls.csv` with `failures.csv`.
+
+At decision clock `d = 2(t − 1705)`, each row uses the four lags `y(t−2)`,
+`y(t−3)`, `y(t−4)`, `y(t−5)`, modelled available at `d−1`; the label `y(t)` is
+modelled available at `d+3`. Maturity is strict: a training row enters only when
+`label_available_at < cutoff`, so each fold drops its boundary candidate, and
+the equality-maturity control confirms that a label available exactly at the
+cutoff is still excluded. Every test label matures before scoring clock 610.
+Ten expanding chronological holdouts of 20 test years each cover 1809–2008
+(fold 0: 1809–1828 through fold 9: 1989–2008).
+
+Each seed is pooled over all 200 test years, then the median across the five
+seeds is reported; every profile is scored against the same `f64` labels. MAE
+and RMSE are in sunspot units.
+
+| Method | A MAE | A RMSE | B MAE | B RMSE | C MAE | C RMSE |
+|---|---:|---:|---:|---:|---:|---:|
+| Extra Trees | 21.904188 | 31.212451 | 21.904188 | 31.212451 | 21.904188 | 31.212451 |
+| Training mean | 34.050874 | 43.456433 | 34.050873 | 43.456433 | 34.050874 | 43.456435 |
+| Decision tree | 19.520035 | 27.918012 | 19.520035 | 27.918011 | 19.520035 | 27.918011 |
+| Tree bag | 17.875928 | 25.972135 | 17.875928 | 25.972135 | 17.876703 | 25.971687 |
+
+All 253 controls pass: 127 future-mutation and 126 equality-maturity checks.
+`ab_diffs.csv` records zero route disagreements over 65,000 compared member
+queries (the training-mean rows have no route); that total includes the
+seed-invariant standalone decision tree's comparisons repeated once per seed.
+`failures.csv` contains only its header. The five frozen bagging seeds reproduce
+the same 32-member seed set in a different order in each fold, so the bag's
+score range reflects member-order permutation rather than five independent
+32-member draws and must not be read as a sampling range.
+
+Tracked by [#121](https://github.com/Skybrique/seqvex/issues/121).

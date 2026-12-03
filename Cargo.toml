@@ -154,3 +154,7 @@ harness = false
 [[bench]]
 name = "bagging"
 harness = false
+
+[[bench]]
+name = "extra_trees"
+harness = false

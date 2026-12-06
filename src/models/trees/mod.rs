@@ -5,4 +5,5 @@
 
 pub mod decision_tree;
 pub mod extra_trees;
+pub mod gradient_boosting;
 pub(crate) mod support;

@@ -317,6 +317,10 @@ impl DecisionTree {
         &self.nodes
     }
 
+    pub(crate) fn node_capacity(&self) -> usize {
+        self.nodes.capacity()
+    }
+
     /// Reference prediction: iterate from the root to a leaf.
     ///
     /// The feature dimension is validated first, then feature finiteness,

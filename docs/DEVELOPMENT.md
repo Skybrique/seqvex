@@ -768,6 +768,19 @@ formal guarantee
 
 Do not convert future goals into present guarantees.
 
+## Single-batch fit capacity
+
+A single-batch fitter must accept the complete caller-selected training set
+when the fit is supported by the declared numerical and representational
+requirements, caller-configured resource budgets, and available resources.
+A fixed library row ceiling or equivalent hard operational limit must not
+block an otherwise supportable fit. Conservative defaults may be retained
+when callers can raise the applicable budgets.
+
+If a fit cannot complete, return the declared typed failure, produce no
+candidate, and preserve the active model. Record measured capacity
+separately from design targets.
+
 ---
 
 # 22. AI Development Contract
@@ -852,6 +865,20 @@ Experiments should be:
 - measurable;
 - disposable;
 - clearly separated from production code.
+
+## Durable fixes and behavior preservation
+
+When fixing a defect, refactoring code, or optimizing performance,
+address the underlying problem within the agreed scope. Preserve accepted
+safeguards, capabilities, compatibility behavior, and documented fallbacks.
+A safeguard may be revised or replaced when the change preserves its purpose
+and the applicable checks verify it. Changes to accepted behavior require the
+applicable review and explicit maintainer approval.
+
+Check how the change affects documented planned capabilities and deferred
+design decisions. Preserve the ability to implement them and surface any
+conflict for review before committing to the change. This does not require
+implementing deferred work or adding speculative abstractions.
 
 ---
 

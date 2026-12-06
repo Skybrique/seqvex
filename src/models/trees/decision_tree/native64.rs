@@ -79,6 +79,10 @@ impl DecisionTree64 {
         &self.nodes
     }
 
+    pub(crate) fn node_capacity(&self) -> usize {
+        self.nodes.capacity()
+    }
+
     /// Reference prediction: iterate from the root to a leaf.
     pub fn predict(&self, features: &Vector64) -> Result<f64, DecisionTreeError> {
         if features.len() != self.feature_dimension {

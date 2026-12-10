@@ -13,6 +13,10 @@ pub(crate) trait Scalar: Copy + std::fmt::Debug + PartialEq + PartialOrd + 'stat
     fn one() -> Self;
     /// Exact small-count conversion.
     fn from_usize(value: usize) -> Self;
+    /// Exact `u64` count converted once at the scoring boundary (RN-even).
+    fn from_u64(value: u64) -> Self;
+    /// Whether the Profile C overflow-only gain fallback applies.
+    const CONDITIONAL_GAIN: bool;
     /// Addition.
     fn add(self, rhs: Self) -> Self;
     /// Subtraction.
@@ -47,6 +51,10 @@ impl Scalar for f32 {
     fn from_usize(value: usize) -> Self {
         value as f32
     }
+    fn from_u64(value: u64) -> Self {
+        value as f32
+    }
+    const CONDITIONAL_GAIN: bool = true;
     fn add(self, rhs: Self) -> Self {
         self + rhs
     }
@@ -92,6 +100,10 @@ impl Scalar for f64 {
     fn from_usize(value: usize) -> Self {
         value as f64
     }
+    fn from_u64(value: u64) -> Self {
+        value as f64
+    }
+    const CONDITIONAL_GAIN: bool = false;
     fn add(self, rhs: Self) -> Self {
         self + rhs
     }
@@ -171,19 +183,39 @@ pub(crate) fn gradient<T: Scalar>(score: T, target: T) -> T {
     score.sub(target)
 }
 
+/// Checked RN-even `u64` count conversion with a preserved error phase.
+fn count_to_scalar<T: Scalar>(count: u64, phase: &'static str) -> Result<T, GradientBoostingError> {
+    let value = T::from_u64(count);
+    if value.is_finite() && value > T::zero() {
+        Ok(value)
+    } else {
+        Err(GradientBoostingError::NumericOverflow { phase })
+    }
+}
+
 /// Native `G^2 / (H + lambda)` term with the pinned operation order.
 pub(crate) fn gain_term<T: Scalar>(
     gradient_sum: T,
     count: usize,
     lambda: T,
 ) -> Result<T, GradientBoostingError> {
-    let denominator = lambda.add(T::from_usize(count));
+    let count_t = count_to_scalar::<T>(count as u64, "gain denominator")?;
+    let denominator = lambda.add(count_t);
     if !denominator.is_finite() || denominator <= T::zero() {
         return Err(GradientBoostingError::NumericOverflow {
             phase: "gain denominator",
         });
     }
-    let term = gradient_sum.mul(gradient_sum).div(denominator);
+    let term = if T::CONDITIONAL_GAIN {
+        let square = gradient_sum.mul(gradient_sum);
+        if square.is_finite() {
+            square.div(denominator)
+        } else {
+            gradient_sum.mul(gradient_sum.div(denominator))
+        }
+    } else {
+        gradient_sum.mul(gradient_sum).div(denominator)
+    };
     if !term.is_finite() {
         return Err(GradientBoostingError::NumericOverflow {
             phase: "split gain term",
@@ -227,7 +259,7 @@ pub(crate) fn leaf_delta<T: Scalar>(
     lambda: T,
     learning_rate: T,
 ) -> Result<T, GradientBoostingError> {
-    let denominator = lambda.add(T::from_usize(count));
+    let denominator = lambda.add(count_to_scalar::<T>(count as u64, "leaf denominator")?);
     if !denominator.is_finite() || denominator <= T::zero() {
         return Err(GradientBoostingError::NumericOverflow {
             phase: "leaf denominator",
@@ -271,6 +303,49 @@ mod tests {
         assert_eq!(term, 2.0);
         let gain = split_gain(2.0, -2.0, 0.0, 2, 2, 4, 0.0, 0.0).unwrap();
         assert_eq!(gain, 2.0);
+    }
+
+    #[test]
+    fn gb_control_3_3_gain_bits() {
+        // Design fixture x=[0,0,0,1,1,1], y=[-3.5,0,0,3.5,0,0], f0=mean=0 so the
+        // residuals equal y. Left G=-3.5/n=3, right G=3.5/n=3, parent G=0/n=6,
+        // lambda=0. gamma = 0x4082AAAA (one ulp below the gain term), so the net
+        // gain is 2^-21 = 0x35000000.
+        let gamma = f32::from_bits(0x4082_AAAA);
+        let net = split_gain::<f32>(-3.5, 3.5, 0.0, 3, 3, 6, 0.0, gamma).unwrap();
+        assert_eq!(net.to_bits(), 0x3500_0000);
+    }
+
+    #[test]
+    fn gb_dt_f32_overlap() {
+        // 3.5/3 overlap witness: the landed finite term bits.
+        assert_eq!(
+            gain_term::<f32>(3.5, 3, 0.0).unwrap().to_bits(),
+            0x4082_AAAB
+        );
+        // 2^70 / 2^30 intermediate square overflows f32 but recovers 2^110 via the
+        // conditional fallback order (DT: sse_term in decision_tree retains the
+        // same 3.5/3 bits and 2^110 recovery control).
+        let recovered = gain_term::<f32>(2f32.powi(70), 1usize << 30, 0.0).unwrap();
+        assert!(recovered.is_finite());
+        assert_eq!(recovered.to_bits(), 2f32.powi(110).to_bits());
+    }
+
+    #[test]
+    fn gain_term_conditional_fallback_preserves_bits_and_recovers_overflow() {
+        // Finite square: Profile C keeps the landed (G*G)/den bits.
+        let finite = gain_term::<f32>(3.5, 3, 0.0).unwrap();
+        assert_eq!(finite.to_bits(), 0x4082_AAAB);
+        // Square overflow: G*(G/den) recovers a finite term.
+        let recovered = gain_term::<f32>(2.0_f32.powi(70), 1usize << 30, 0.0).unwrap();
+        assert!(recovered.is_finite());
+        // Profile A keeps the original order: an overflowing square is typed.
+        assert!(matches!(
+            gain_term::<f64>(1e200, 1, 0.0),
+            Err(GradientBoostingError::NumericOverflow {
+                phase: "split gain term"
+            })
+        ));
     }
 
     #[test]

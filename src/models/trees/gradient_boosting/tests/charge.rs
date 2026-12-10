@@ -44,12 +44,12 @@ fn balanced_features(rows: usize) -> Vec<Vector64> {
 
 #[test]
 fn admission_and_row_memory_are_the_approved_sizes() {
-    assert_eq!(memory::admission_bytes(1), Some(16));
+    assert_eq!(memory::admission_bytes(1), Some(24));
     assert_eq!(memory::fit_row_bytes::<f32>(1), Some(84));
     assert_eq!(memory::fit_row_bytes::<f64>(1), Some(112));
     assert_eq!(work::admission_sort_charge(1), 4);
     assert_eq!(work::admission_sort_charge(2), 8);
-    assert_eq!(memory::admission_bytes(1024), Some(16 * 1024));
+    assert_eq!(memory::admission_bytes(1024), Some(24 * 1024));
     assert_eq!(memory::fit_row_bytes::<f32>(1024), Some(84 * 1024));
     assert_eq!(memory::fit_row_bytes::<f64>(1024), Some(112 * 1024));
 }

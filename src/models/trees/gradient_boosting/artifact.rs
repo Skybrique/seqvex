@@ -24,8 +24,9 @@ use super::error::{
 };
 use super::fit::{GradientBoosting, GradientBoosting64, retained_bytes_for};
 use super::spec::{
-    DEFAULT_RETAINED_BYTES, DEFAULT_TOTAL_NODES, DEFAULT_WORKSPACE_BYTES, MAX_DEPTH, MAX_FEATURES,
-    MAX_PREDICTIONS, MAX_RETAINED_BYTES, MAX_ROUNDS, MAX_TOTAL_NODES, MAX_WORKSPACE_BYTES,
+    DEFAULT_RETAINED_BYTES, DEFAULT_TOTAL_NODES, DEFAULT_WORKSPACE_BYTES,
+    MAX_DECODER_SCRATCH_BYTES, MAX_DEPTH, MAX_FEATURES, MAX_PREDICTIONS, MAX_RETAINED_BYTES,
+    MAX_ROUNDS, MAX_TOTAL_NODES,
 };
 use super::validate::{ArtifactNodeView, validate_preorder};
 
@@ -80,7 +81,7 @@ impl GradientBoostingArtifactLimits {
             });
         }
         if self.max_decoder_scratch_bytes == 0
-            || self.max_decoder_scratch_bytes > MAX_WORKSPACE_BYTES
+            || self.max_decoder_scratch_bytes > MAX_DECODER_SCRATCH_BYTES
         {
             return Err(GradientBoostingError::InvalidSpec {
                 field: "limits.max_decoder_scratch_bytes",
@@ -923,6 +924,36 @@ mod tests {
         ];
         let model = fit_f64(&features, &[0.0, 0.0, 2.0, 2.0], &[0, 1, 2, 3], &spec).unwrap();
         model.export_to().unwrap()
+    }
+
+    #[test]
+    fn gb_artifact_above_hard_node_cap_seam() {
+        // Bounded synthetic header: one round whose declared node_count exceeds
+        // the hard ceiling, with no payload. The reader rejects before decoding.
+        let over = MAX_TOTAL_NODES as u32 + 1;
+        let mut body = Vec::new();
+        body.extend_from_slice(&SXGB_MAGIC);
+        body.extend_from_slice(&SXGB_VERSION.to_le_bytes());
+        body.push(0);
+        body.push(0);
+        body.extend_from_slice(&1u32.to_le_bytes()); // feature_dimension
+        body.extend_from_slice(&1u32.to_le_bytes()); // rounds
+        body.extend_from_slice(&16u32.to_le_bytes()); // max_predictions
+        body.extend_from_slice(&0f64.to_le_bytes()); // initial score
+        body.extend_from_slice(&over.to_le_bytes()); // node_count (no nodes follow)
+        append_id(&mut body);
+        let caps = GradientBoostingArtifactLimits {
+            max_total_nodes: MAX_TOTAL_NODES,
+            ..ample_limits()
+        };
+        assert_eq!(
+            GradientBoosting64::import_from(&body, caps).unwrap_err(),
+            GradientBoostingError::ArtifactCount {
+                field: "node_count",
+                value: over as usize,
+                limit: MAX_TOTAL_NODES,
+            }
+        );
     }
 
     #[test]

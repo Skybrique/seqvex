@@ -110,15 +110,19 @@ later partial result. No silent clamp, fallback, or partial prefix is published.
 ## Budgets and resources
 
 Work, workspace, retained bytes, total nodes, and prediction caps are declared
-limits. Defaults are conservative; values above the hard ceilings are rejected
-rather than clamped. Work is scheduled in weighted units before the work it
-funds, so a one-unit-short budget returns `WorkBudgetExceeded` with `phase`,
-`required`, and `remaining`, and no model. Admission schedules the index/width
-traversal, duplicate build/sort, and fit row buffers; the fit peak is `84n` f32
-/ `112n` f64 plus node storage. The row cap is `2^20` and feature width `512`.
-The default cumulative-node budget is `2^20`; the hard ceiling is `2^24`. A
-caller value above the hard ceiling is rejected rather than clamped; values
-above the default are allowed up to that ceiling.
+caller budgets. `DEFAULT_MAX_ROWS` (`2^20`) is the default row budget; `MAX_ROWS`
+remains a deprecated alias. Defaults are conservative, and caller values above
+the former hard ceilings are admitted (not rejected or clamped) for rows,
+workspace, work, total nodes, and retained bytes, then enforced at their runtime
+phases (`RowCapExceeded`, `Capacity`, `WorkBudgetExceeded`, node/retained caps).
+`max_features` (`512`) and the artifact import/decoder caps remain hard,
+including `MAX_DECODER_SCRATCH_BYTES`. Zero `max_work` is valid and fails at the
+first work debit with `WorkBudgetExceeded`. Work is scheduled in weighted units
+before the work it funds, so a one-unit-short budget returns
+`WorkBudgetExceeded` with `phase`, `required`, and `remaining`, and no model.
+Admission schedules the index/width traversal, duplicate build/sort, and fit row
+buffers; the fit peak is `84n` f32 / `112n` f64 plus node storage. The default
+cumulative-node budget is `2^20`; the hard ceiling is `2^24`.
 
 ## Determinism and ordering
 

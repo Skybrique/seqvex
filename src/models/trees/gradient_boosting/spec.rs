@@ -6,8 +6,11 @@
 use super::error::GradientBoostingError;
 use super::scoring::Scalar;
 
-/// Maximum eligible rows (`2^20`).
-pub const MAX_ROWS: usize = 1 << 20;
+/// Default maximum eligible rows (`2^20`).
+pub const DEFAULT_MAX_ROWS: usize = 1 << 20;
+/// Deprecated alias for [`DEFAULT_MAX_ROWS`]; row count is a caller budget.
+#[deprecated(note = "use DEFAULT_MAX_ROWS; row count is a caller budget")]
+pub const MAX_ROWS: usize = DEFAULT_MAX_ROWS;
 /// Maximum feature width.
 pub const MAX_FEATURES: usize = 512;
 /// Maximum boosting rounds.
@@ -24,6 +27,8 @@ pub const MAX_PREDICTIONS: usize = 1 << 20;
 pub const MAX_RETAINED_BYTES: usize = 1 << 30;
 /// Hard transient-workspace ceiling (512 MiB).
 pub const MAX_WORKSPACE_BYTES: usize = 512 << 20;
+/// Hard decoder-scratch ceiling for artifact import (512 MiB).
+pub const MAX_DECODER_SCRATCH_BYTES: usize = 512 << 20;
 /// Hard work-unit ceiling.
 pub const MAX_WORK: u64 = 1 << 32;
 /// Default retained-byte ceiling (64 MiB).
@@ -61,7 +66,7 @@ pub struct GradientBoostingLimits {
 impl Default for GradientBoostingLimits {
     fn default() -> Self {
         Self {
-            max_rows: MAX_ROWS,
+            max_rows: DEFAULT_MAX_ROWS,
             max_features: MAX_FEATURES,
             max_total_nodes: DEFAULT_TOTAL_NODES,
             max_retained_bytes: DEFAULT_RETAINED_BYTES,
@@ -74,7 +79,7 @@ impl Default for GradientBoostingLimits {
 impl GradientBoostingLimits {
     /// Validates limits against the hard ceilings.
     pub fn validate(&self) -> Result<(), GradientBoostingError> {
-        if self.max_rows == 0 || self.max_rows > MAX_ROWS {
+        if self.max_rows == 0 {
             return Err(GradientBoostingError::InvalidSpec {
                 field: "limits.max_rows",
             });
@@ -84,24 +89,19 @@ impl GradientBoostingLimits {
                 field: "limits.max_features",
             });
         }
-        if self.max_total_nodes == 0 || self.max_total_nodes > MAX_TOTAL_NODES {
+        if self.max_total_nodes == 0 {
             return Err(GradientBoostingError::InvalidSpec {
                 field: "limits.max_total_nodes",
             });
         }
-        if self.max_retained_bytes == 0 || self.max_retained_bytes > MAX_RETAINED_BYTES {
+        if self.max_retained_bytes == 0 {
             return Err(GradientBoostingError::InvalidSpec {
                 field: "limits.max_retained_bytes",
             });
         }
-        if self.max_workspace_bytes == 0 || self.max_workspace_bytes > MAX_WORKSPACE_BYTES {
+        if self.max_workspace_bytes == 0 {
             return Err(GradientBoostingError::InvalidSpec {
                 field: "limits.max_workspace_bytes",
-            });
-        }
-        if self.max_work > MAX_WORK {
-            return Err(GradientBoostingError::InvalidSpec {
-                field: "limits.max_work",
             });
         }
         Ok(())
@@ -251,15 +251,61 @@ mod tests {
     }
 
     #[test]
-    fn hard_limits_cannot_be_widened() {
-        let mut spec = valid();
-        spec.limits.max_rows = MAX_ROWS + 1;
+    fn fit_limits_reject_zero_and_admit_raised_node_retained() {
+        let base = valid();
+
+        let mut spec = base;
+        spec.limits.max_features = MAX_FEATURES + 1;
         assert_eq!(
             spec.validate(),
             Err(GradientBoostingError::InvalidSpec {
-                field: "limits.max_rows"
+                field: "limits.max_features"
             })
         );
+
+        let mut spec = base;
+        spec.limits.max_rows = DEFAULT_MAX_ROWS + 1;
+        assert_eq!(spec.validate(), Ok(()));
+
+        let mut spec = base;
+        spec.limits.max_total_nodes = 0;
+        assert_eq!(
+            spec.validate(),
+            Err(GradientBoostingError::InvalidSpec {
+                field: "limits.max_total_nodes"
+            })
+        );
+        let mut spec = base;
+        spec.limits.max_total_nodes = MAX_TOTAL_NODES + 1;
+        assert_eq!(spec.validate(), Ok(()));
+
+        let mut spec = base;
+        spec.limits.max_retained_bytes = 0;
+        assert_eq!(
+            spec.validate(),
+            Err(GradientBoostingError::InvalidSpec {
+                field: "limits.max_retained_bytes"
+            })
+        );
+        let mut spec = base;
+        spec.limits.max_retained_bytes = MAX_RETAINED_BYTES + 1;
+        assert_eq!(spec.validate(), Ok(()));
+
+        let mut spec = base;
+        spec.limits.max_workspace_bytes = 0;
+        assert_eq!(
+            spec.validate(),
+            Err(GradientBoostingError::InvalidSpec {
+                field: "limits.max_workspace_bytes"
+            })
+        );
+        let mut spec = base;
+        spec.limits.max_workspace_bytes = MAX_WORKSPACE_BYTES + 1;
+        assert_eq!(spec.validate(), Ok(()));
+
+        let mut spec = base;
+        spec.limits.max_work = MAX_WORK + 1;
+        assert_eq!(spec.validate(), Ok(()));
     }
 
     #[test]

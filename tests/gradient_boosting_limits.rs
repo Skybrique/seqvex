@@ -2,7 +2,8 @@
 
 use seqvex::foundation::numerical::{Vector, Vector64};
 use seqvex::models::trees::gradient_boosting::{
-    GradientBoostingError, GradientBoostingSpec32, GradientBoostingSpec64, fit_f32, fit_f64,
+    DEFAULT_MAX_ROWS, GradientBoostingError, GradientBoostingSpec32, GradientBoostingSpec64,
+    MAX_WORK, fit_f32, fit_f64,
 };
 
 fn spec64(rounds: usize) -> GradientBoostingSpec64 {
@@ -156,6 +157,81 @@ fn ragged_width_precedes_workspace_capacity() {
 }
 
 #[test]
+fn zero_work_reaches_work_budget_exceeded() {
+    let features = vec![Vector64::from_slice(&[0.0]), Vector64::from_slice(&[1.0])];
+    let targets = [0.0_f64, 1.0];
+    let mut spec = spec64(1);
+    spec.limits.max_work = 0;
+    let error = fit_f64(&features, &targets, &[0, 1], &spec).unwrap_err();
+    assert!(
+        matches!(
+            error.cause,
+            GradientBoostingError::WorkBudgetExceeded { .. }
+        ),
+        "cause {:?}",
+        error.cause
+    );
+}
+
+#[test]
+#[ignore = "release-only large workspace fit (demand > 512 MiB)"]
+fn gb_workspace_exceeds_512mib_fit_predict() {
+    let n = 6_400_000usize;
+    let features: Vec<Vector> = (0..n)
+        .map(|index| Vector::from_slice(&[index as f32]))
+        .collect();
+    let targets: Vec<f32> = (0..n).map(|index| (index % 2) as f32).collect();
+    let selected: Vec<usize> = (0..n).collect();
+    let mut spec = GradientBoostingSpec32::new(1, 1, 2, 1, 0.0_f32, 0.0_f32, 0.5_f32);
+    spec.limits.max_rows = n;
+    spec.limits.max_work = u64::MAX;
+
+    spec.limits.max_workspace_bytes = 512 << 20;
+    let error = fit_f32(&features, &targets, &selected, &spec).unwrap_err();
+    assert!(
+        matches!(error.cause, GradientBoostingError::Capacity { .. }),
+        "cause {:?}",
+        error.cause
+    );
+
+    spec.limits.max_workspace_bytes = 640 << 20;
+    let model = fit_f32(&features, &targets, &selected, &spec).expect("raised workspace fit");
+    drop(model);
+    println!(
+        "gb_workspace rows={n} admitted_at_640mib=true estimated_fit_row_bytes={}",
+        84 * n
+    );
+}
+
+#[test]
+#[ignore = "release-only large work fit (demand > MAX_WORK)"]
+fn gb_work_exceeds_max_work_fit_predict() {
+    let n = 1usize << 20;
+    let features: Vec<Vector> = (0..n)
+        .map(|index| Vector::from_slice(&[index as f32]))
+        .collect();
+    let targets: Vec<f32> = (0..n).map(|index| (index % 2) as f32).collect();
+    let selected: Vec<usize> = (0..n).collect();
+    let mut spec = GradientBoostingSpec32::new(256, 1, 2, 1, 0.0_f32, 0.0_f32, 0.5_f32);
+
+    spec.limits.max_work = MAX_WORK;
+    let error = fit_f32(&features, &targets, &selected, &spec).unwrap_err();
+    assert!(
+        matches!(
+            error.cause,
+            GradientBoostingError::WorkBudgetExceeded { .. }
+        ),
+        "cause {:?}",
+        error.cause
+    );
+
+    spec.limits.max_work = u64::MAX;
+    let model = fit_f32(&features, &targets, &selected, &spec).expect("raised work fit");
+    drop(model);
+    println!("gb_work rows={n} rounds=256 admitted_at_u64_max=true");
+}
+
+#[test]
 fn duplicate_precedes_zero_work_budget() {
     let features = vec![Vector64::from_slice(&[0.0])];
     let targets = [0.0_f64];
@@ -166,5 +242,42 @@ fn duplicate_precedes_zero_work_budget() {
             .unwrap_err()
             .cause,
         GradientBoostingError::DuplicateEligibleRow { .. }
+    ));
+}
+
+#[allow(deprecated)]
+#[test]
+fn gb_max_rows_alias_compat() {
+    // M1: `MAX_ROWS` is a deprecated alias for `DEFAULT_MAX_ROWS` (a caller budget).
+    let alias = seqvex::models::trees::gradient_boosting::MAX_ROWS;
+    assert_eq!(alias, DEFAULT_MAX_ROWS);
+
+    // `DEFAULT_MAX_ROWS + 1` is accepted as a configured caller budget.
+    let mut spec = GradientBoostingSpec32::new(1, 1, 2, 1, 0.0, 0.0, 0.5);
+    spec.limits.max_rows = DEFAULT_MAX_ROWS + 1;
+    spec.validate().expect("raised caller budget validates");
+
+    // The caller budget is enforced.
+    spec.limits.max_rows = 3;
+    let features: Vec<Vector> = (0..4)
+        .map(|row| Vector::from_slice(&[row as f32]))
+        .collect();
+    let targets = [0.0_f32, 1.0, 2.0, 3.0];
+    let error = fit_f32(&features, &targets, &[0, 1, 2, 3], &spec).unwrap_err();
+    assert!(matches!(
+        error.cause,
+        GradientBoostingError::RowCapExceeded { rows: 4, limit: 3 }
+    ));
+}
+
+#[test]
+fn gb_zero_max_rows_config() {
+    let mut spec = GradientBoostingSpec32::new(1, 1, 2, 1, 0.0, 0.0, 0.5);
+    spec.limits.max_rows = 0;
+    assert!(matches!(
+        spec.validate(),
+        Err(GradientBoostingError::InvalidSpec {
+            field: "limits.max_rows"
+        })
     ));
 }

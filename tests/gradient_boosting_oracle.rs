@@ -10,8 +10,8 @@ use num_rational::BigRational;
 use num_traits::{One, Zero};
 
 use seqvex::models::trees::gradient_boosting::{
-    GradientBoostingError, GradientBoostingFitError, GradientBoostingLimits,
-    GradientBoostingSpec64, MAX_ROWS,
+    DEFAULT_MAX_ROWS, GradientBoostingError, GradientBoostingFitError, GradientBoostingLimits,
+    GradientBoostingSpec64,
 };
 
 type R = BigRational;
@@ -37,14 +37,10 @@ fn public_spec_validates_and_rejects_invalid_fields() {
         other => panic!("unexpected validation result: {other:?}"),
     }
 
-    let mut invalid = spec;
-    invalid.limits.max_rows = MAX_ROWS + 1;
-    match invalid.validate() {
-        Err(GradientBoostingError::InvalidSpec { field }) => {
-            assert_eq!(field, "limits.max_rows")
-        }
-        other => panic!("unexpected validation result: {other:?}"),
-    }
+    // Row count is a caller budget: above the former ceiling still validates.
+    let mut raised = spec;
+    raised.limits.max_rows = DEFAULT_MAX_ROWS + 1;
+    assert!(raised.validate().is_ok());
 }
 
 #[test]

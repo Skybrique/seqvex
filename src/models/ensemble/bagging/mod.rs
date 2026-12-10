@@ -7,6 +7,7 @@ use crate::foundation::observation::Observation;
 use crate::preprocessing::sampling::{
     SampleMethod, SampleUnit, SamplingError, SamplingMode, SamplingSpec, SequentialLimits,
     TrainingSample, sample_training, sample_training_sequential_f32,
+    sample_training_sequential_wide,
 };
 
 mod decision_tree;
@@ -20,9 +21,9 @@ pub use ols::{OlsBag, OlsBag64, OlsBagError};
 pub const BAGGING_MEMBER_DOMAIN: u64 = 0x1060_0000_0000_0001;
 
 const DEFAULT_MAX_MEMBERS: usize = 64;
-const MAX_MEMBERS_CEILING: usize = 1024;
+const MAX_MEMBERS_CEILING: usize = u32::MAX as usize;
 const DEFAULT_MAX_EXPANDED_ROWS: usize = 1_000_000;
-const MAX_EXPANDED_ROWS_CEILING: usize = 16_777_216;
+const MAX_EXPANDED_ROWS_CEILING: usize = usize::MAX;
 const DEFAULT_MAX_UNITS: usize = 65_536;
 const MAX_UNITS_CEILING: usize = 1_048_576;
 const DEFAULT_MAX_SUPPORT_SPANS: usize = 1_000_000;
@@ -191,6 +192,7 @@ impl BaggingSpec {
 }
 
 /// Shared bagging failure.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub enum BaggingError {
     InvalidLimits {
@@ -271,6 +273,11 @@ pub enum BaggingError {
         limit: usize,
     },
     RetainedBytesOverflow,
+    /// A member-buffer reservation was refused by the allocator.
+    AllocationFailed {
+        buffer: &'static str,
+        bytes: usize,
+    },
     Mean(MeanError),
 }
 
@@ -381,6 +388,9 @@ impl fmt::Display for BaggingError {
             }
             Self::RetainedBytesOverflow => {
                 formatter.write_str("retained-byte accounting overflowed")
+            }
+            Self::AllocationFailed { buffer, bytes } => {
+                write!(formatter, "allocation of {bytes} bytes for {buffer} failed")
             }
             Self::Mean(error) => write!(formatter, "bag mean failed: {error}"),
         }
@@ -547,6 +557,22 @@ fn expanded_rows_bound(units: &[SampleUnit], spec: &BaggingSpec) -> Result<usize
     }
 }
 
+fn check_seed_width(members: usize, fold_id: usize) -> Result<(), BaggingError> {
+    if fold_id > u32::MAX as usize {
+        return Err(BaggingError::FoldIdTooLarge {
+            fold_id,
+            limit: u32::MAX as usize,
+        });
+    }
+    if members > u32::MAX as usize {
+        return Err(BaggingError::MemberIdTooLarge {
+            member: members,
+            limit: u32::MAX as usize,
+        });
+    }
+    Ok(())
+}
+
 fn validate_units(
     units: &[SampleUnit],
     features: usize,
@@ -564,18 +590,7 @@ fn validate_units(
             limit: spec.limits.max_members,
         });
     }
-    if spec.fold_id > u32::MAX as usize {
-        return Err(BaggingError::FoldIdTooLarge {
-            fold_id: spec.fold_id,
-            limit: u32::MAX as usize,
-        });
-    }
-    if spec.members > u32::MAX as usize {
-        return Err(BaggingError::MemberIdTooLarge {
-            member: spec.members,
-            limit: u32::MAX as usize,
-        });
-    }
+    check_seed_width(spec.members, spec.fold_id)?;
     if features != targets {
         return Err(BaggingError::DataLengthMismatch { features, targets });
     }
@@ -689,7 +704,22 @@ fn validate_units(
             limit: spec.limits.max_expanded_rows_per_member,
         });
     }
+    // Aggregate expanded rows are checked only for `usize` overflow; the
+    // per-member budget is the sole expanded-row budget.
+    spec.members
+        .checked_mul(expanded)
+        .ok_or(BaggingError::ExpandedRowsOverflow)?;
     Ok(())
+}
+
+fn sequential_limits(limits: &BaggingLimits) -> SequentialLimits {
+    SequentialLimits {
+        max_units: limits.max_units,
+        max_support_spans: limits.max_support_spans,
+        max_endpoint_scratch_bytes: limits.max_endpoint_scratch_bytes,
+        max_expanded_rows: limits.max_expanded_rows_per_member,
+        max_work_cells: limits.max_total_sequential_work,
+    }
 }
 
 fn sample_member(
@@ -700,8 +730,24 @@ fn sample_member(
 ) -> Result<TrainingSample, BaggingError> {
     let sampling = SamplingSpec::new(spec.mode, spec.sample_size, spec.member_seed(member));
     if strict_sequential && mode_is_sequential(spec.mode) {
-        sample_training_sequential_f32(units, sampling, &SequentialLimits::default())
-            .map_err(BaggingError::Sampling)
+        let limits = sequential_limits(&spec.limits);
+        let compact_max = 1u128 << 24;
+        let max_unit_cover = units
+            .iter()
+            .map(|unit| {
+                unit.outcomes
+                    .iter()
+                    .map(|outcome| (outcome.end - outcome.start) as u128)
+                    .sum::<u128>()
+            })
+            .max()
+            .unwrap_or(0);
+        if spec.sample_size as u128 > compact_max || max_unit_cover > compact_max {
+            sample_training_sequential_wide(units, sampling, &limits)
+                .map_err(BaggingError::Sampling)
+        } else {
+            sample_training_sequential_f32(units, sampling, &limits).map_err(BaggingError::Sampling)
+        }
     } else {
         sample_training(units, sampling).map_err(BaggingError::Sampling)
     }
@@ -797,6 +843,22 @@ pub(crate) struct Candidate<M> {
     pub retained_bytes: usize,
 }
 
+#[cfg(test)]
+thread_local! {
+    static REALIZED_TOTALS: std::cell::Cell<(usize, u64)> =
+        const { std::cell::Cell::new((0, 0)) };
+}
+
+#[cfg(test)]
+fn reset_realized_totals() {
+    REALIZED_TOTALS.with(|cell| cell.set((0, 0)));
+}
+
+#[cfg(test)]
+fn realized_totals() -> (usize, u64) {
+    REALIZED_TOTALS.with(std::cell::Cell::get)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn assemble_candidate<M, E>(
     units: &[SampleUnit],
@@ -808,12 +870,24 @@ pub(crate) fn assemble_candidate<M, E>(
     mismatch: impl Fn(usize, usize, usize) -> E,
     retained_exceeded: impl Fn(usize, usize) -> E,
 ) -> Result<Candidate<M>, E> {
-    let mut members = Vec::with_capacity(spec.members);
+    let mut members = Vec::new();
+    if members.try_reserve_exact(spec.members).is_err() {
+        return Err(map_sampling(BaggingError::AllocationFailed {
+            buffer: "bagging_members",
+            bytes: spec.members.saturating_mul(std::mem::size_of::<M>()),
+        }));
+    }
     let mut retained_bytes = 0usize;
     let mut feature_dimension = None;
     for member in 0..spec.members {
         let sample =
             sample_member(units, spec, member, strict_sequential).map_err(&mut map_sampling)?;
+        #[cfg(test)]
+        REALIZED_TOTALS.with(|cell| {
+            let (rows, draws) = cell.get();
+            let member_draws: u64 = sample.unit_counts().iter().map(|&count| count as u64).sum();
+            cell.set((rows + sample.len(), draws + member_draws));
+        });
         let (model, bytes) = fit_member(member, sample.row_indices())?;
         let actual = dimension(&model);
         if let Some(expected) = feature_dimension {
@@ -1163,7 +1237,7 @@ mod tests {
     }
 
     #[test]
-    fn strict_sampling_rejection_fits_no_member() {
+    fn strict_sampling_raised_budget_fits_one_member() {
         let units = units(1);
         let spec = BaggingSpec::new(1, SamplingMode::Default, 1_000_001, 7, 0).with_limits(
             BaggingLimits {
@@ -1171,6 +1245,31 @@ mod tests {
                 ..BaggingLimits::default()
             },
         );
+        assert!(validate_units(&units, 1, 1, &spec, true).is_ok());
+
+        let mut fits = 0;
+        let candidate = assemble_candidate::<(), BaggingError>(
+            &units,
+            &spec,
+            true,
+            |error| error,
+            |_, _| {
+                fits += 1;
+                Ok(((), 0))
+            },
+            |_| 0,
+            |member, _, _| BaggingError::MemberIdTooLarge { member, limit: 0 },
+            |requested, limit| BaggingError::RetainedBytesExceeded { requested, limit },
+        )
+        .expect("raised per-member budget admits the 1,000,001-row draw");
+        assert_eq!(candidate.members.len(), 1);
+        assert_eq!(fits, 1);
+    }
+
+    #[test]
+    fn strict_sampling_zero_sample_fits_no_member() {
+        let units = units(1);
+        let spec = BaggingSpec::new(1, SamplingMode::Default, 0, 7, 0);
         assert!(validate_units(&units, 1, 1, &spec, true).is_ok());
 
         let mut fits = 0;
@@ -1187,17 +1286,186 @@ mod tests {
             |member, _, _| BaggingError::MemberIdTooLarge { member, limit: 0 },
             |requested, limit| BaggingError::RetainedBytesExceeded { requested, limit },
         ) {
-            Ok(_) => panic!("preflight rejection must not produce a candidate"),
+            Ok(_) => panic!("zero-sample must fit no member"),
             Err(error) => error,
         };
-
-        assert_eq!(fits, 0, "preflight rejection must fit no member");
+        assert_eq!(fits, 0, "a nested zero-sample failure fits no member");
         assert!(matches!(
             error,
-            BaggingError::Sampling(SamplingError::ExpandedRowsExceeded {
-                computed: 1_000_001,
-                limit: 1_000_000,
-            })
+            BaggingError::Sampling(SamplingError::ZeroSampleSize)
+        ));
+    }
+
+    #[test]
+    fn seed_width_precedence() {
+        assert!(matches!(
+            check_seed_width(1, u32::MAX as usize + 1),
+            Err(BaggingError::FoldIdTooLarge { .. })
+        ));
+        assert!(matches!(
+            check_seed_width(u32::MAX as usize + 1, 0),
+            Err(BaggingError::MemberIdTooLarge { .. })
+        ));
+        assert!(check_seed_width(u32::MAX as usize, u32::MAX as usize).is_ok());
+    }
+
+    #[test]
+    fn too_many_members_at_seed_boundary() {
+        let units = units(1);
+        let spec = BaggingSpec::new(u32::MAX as usize + 1, SamplingMode::Disabled, 1, 0, 0)
+            .with_limits(BaggingLimits {
+                max_members: u32::MAX as usize,
+                ..BaggingLimits::default()
+            });
+        assert!(matches!(
+            validate_units(&units, 1, 1, &spec, true),
+            Err(BaggingError::TooManyMembers { .. })
+        ));
+    }
+
+    #[test]
+    fn member_reservation_precedes_wide_count() {
+        let units = units(1);
+        let mut spec = BaggingSpec::new(1, SamplingMode::Default, 1usize << 53, 7, 0);
+        // A reservation of 2^40 eight-byte members cannot succeed, so the M9
+        // refusal must win before the sampler can report WideCountUnsupported.
+        spec.members = 1usize << 40;
+        reset_realized_totals();
+        let mut fits = 0;
+        let error = match assemble_candidate::<[u8; 8], BaggingError>(
+            &units,
+            &spec,
+            true,
+            |error| error,
+            |_, _| {
+                fits += 1;
+                Ok(([0u8; 8], 0))
+            },
+            |_| 0,
+            |member, _, _| BaggingError::MemberIdTooLarge { member, limit: 0 },
+            |requested, limit| BaggingError::RetainedBytesExceeded { requested, limit },
+        ) {
+            Ok(_) => panic!("reservation refusal must produce no candidate"),
+            Err(error) => error,
+        };
+        assert_eq!(fits, 0, "reservation refusal performs zero member fits");
+        assert_eq!(
+            realized_totals(),
+            (0, 0),
+            "reservation refusal performs zero draws before the wide-count error"
+        );
+        assert!(
+            matches!(error, BaggingError::AllocationFailed { .. }),
+            "expected AllocationFailed, got {error:?}"
+        );
+    }
+
+    #[test]
+    fn bagging_data_precedes_mode() {
+        let units = units(3);
+        let spec = BaggingSpec::new(1, SamplingMode::Default, 1, 0, 0);
+        assert!(matches!(
+            validate_units(&units, 1, 2, &spec, false),
+            Err(BaggingError::DataLengthMismatch { .. })
+        ));
+    }
+
+    #[test]
+    fn bagging_mode_precedes_units() {
+        let units = units(3);
+        let spec = BaggingSpec::new(1, SamplingMode::Default, 1, 0, 0).with_limits(BaggingLimits {
+            max_units: 1,
+            ..BaggingLimits::default()
+        });
+        assert!(matches!(
+            validate_units(&units, 3, 3, &spec, false),
+            Err(BaggingError::UnsupportedMode { .. })
+        ));
+    }
+
+    #[test]
+    fn bagging_units_precedes_spans() {
+        let units = units(3);
+        let spec =
+            BaggingSpec::new(1, SamplingMode::Disabled, 1, 0, 0).with_limits(BaggingLimits {
+                max_units: 1,
+                max_support_spans: 1,
+                ..BaggingLimits::default()
+            });
+        assert!(matches!(
+            validate_units(&units, 3, 3, &spec, true),
+            Err(BaggingError::UnitLimitExceeded { .. })
+        ));
+    }
+
+    #[test]
+    fn bagging_spans_precedes_scratch() {
+        let units = units(3);
+        let spec =
+            BaggingSpec::new(1, SamplingMode::Disabled, 1, 0, 0).with_limits(BaggingLimits {
+                max_support_spans: 1,
+                max_endpoint_scratch_bytes: 1,
+                ..BaggingLimits::default()
+            });
+        assert!(matches!(
+            validate_units(&units, 3, 3, &spec, true),
+            Err(BaggingError::SupportSpanLimitExceeded { .. })
+        ));
+    }
+
+    #[test]
+    fn bagging_scratch_precedes_work() {
+        let units = units(3);
+        let spec = BaggingSpec::new(1, SamplingMode::Default, 1, 0, 0).with_limits(BaggingLimits {
+            max_endpoint_scratch_bytes: 1,
+            max_total_sequential_work: 1,
+            ..BaggingLimits::default()
+        });
+        assert!(matches!(
+            validate_units(&units, 3, 3, &spec, true),
+            Err(BaggingError::EndpointScratchExceeded { .. })
+        ));
+    }
+
+    #[test]
+    fn bagging_work_precedes_unit_range() {
+        let units = units(3);
+        let spec = BaggingSpec::new(1, SamplingMode::Default, 1, 0, 0).with_limits(BaggingLimits {
+            max_total_sequential_work: 1,
+            ..BaggingLimits::default()
+        });
+        assert!(matches!(
+            validate_units(&units, 3, 3, &spec, true),
+            Err(BaggingError::TotalSequentialWorkExceeded { .. })
+        ));
+    }
+
+    #[test]
+    fn bagging_unit_range_precedes_expanded() {
+        let mut units = units(3);
+        units[0].rows = vec![0..0];
+        let spec =
+            BaggingSpec::new(1, SamplingMode::Disabled, 1, 0, 0).with_limits(BaggingLimits {
+                max_expanded_rows_per_member: 1,
+                ..BaggingLimits::default()
+            });
+        assert!(matches!(
+            validate_units(&units, 3, 3, &spec, true),
+            Err(BaggingError::InvalidUnitRange { .. })
+        ));
+    }
+
+    #[test]
+    fn bagging_work_precedes_expanded() {
+        let units = units(3);
+        let spec = BaggingSpec::new(1, SamplingMode::Default, 2, 0, 0).with_limits(BaggingLimits {
+            max_total_sequential_work: 1,
+            max_expanded_rows_per_member: 1,
+            ..BaggingLimits::default()
+        });
+        assert!(matches!(
+            validate_units(&units, 3, 3, &spec, true),
+            Err(BaggingError::TotalSequentialWorkExceeded { .. })
         ));
     }
 
@@ -1405,6 +1673,175 @@ mod tests {
                 Event::Predict(3, 0),
                 Event::Predict(3, 1),
             ]
+        );
+    }
+
+    #[test]
+    fn bag_aggregate_work_over_expanded_overflow() {
+        let units = units(3);
+        let spec = BaggingSpec::new(1, SamplingMode::Default, 2, 0, 0).with_limits(BaggingLimits {
+            max_total_sequential_work: 1,
+            max_expanded_rows_per_member: 1,
+            ..BaggingLimits::default()
+        });
+        assert!(matches!(
+            validate_units(&units, 3, 3, &spec, true),
+            Err(BaggingError::TotalSequentialWorkExceeded {
+                computed: 36,
+                limit: 1,
+            })
+        ));
+    }
+
+    #[test]
+    fn bag_work_integer_overflow() {
+        // Saturate the checked work product above `u128::MAX` with a bounded unit set:
+        // members(u32::MAX) * sample_size(usize::MAX) * 65,536 units * 131,072 spans > 2^128.
+        let n = 65_536usize;
+        let units: Vec<SampleUnit> = (0..n)
+            .map(|_| SampleUnit {
+                rows: vec![0..1],
+                outcomes: vec![OutcomeInterval { start: 0, end: 1 }],
+                sequence: 0,
+            })
+            .collect();
+        let spec = BaggingSpec::new(u32::MAX as usize, SamplingMode::Default, usize::MAX, 0, 0)
+            .with_limits(BaggingLimits {
+                max_members: u32::MAX as usize,
+                max_units: n,
+                max_support_spans: n,
+                max_endpoint_scratch_bytes: 16 * 1024 * 1024,
+                max_total_sequential_work: 1_000_000_000_000,
+                ..BaggingLimits::default()
+            });
+        assert!(matches!(
+            validate_units(&units, 2, 2, &spec, true),
+            Err(BaggingError::TotalSequentialWorkExceeded { computed, limit })
+                if computed == u128::MAX && limit == 1_000_000_000_000
+        ));
+    }
+
+    #[test]
+    fn bag_per_member_expanded_over_aggregate_overflow() {
+        let units = units(3);
+        let spec =
+            BaggingSpec::new(1, SamplingMode::Disabled, 0, 0, 0).with_limits(BaggingLimits {
+                max_expanded_rows_per_member: 2,
+                ..BaggingLimits::default()
+            });
+        assert!(matches!(
+            validate_units(&units, 3, 3, &spec, true),
+            Err(BaggingError::ExpandedRowsExceeded { rows: 3, limit: 2 })
+        ));
+    }
+
+    #[test]
+    fn bag_member_id_width_seam() {
+        let member = u32::MAX as usize + 1;
+        assert_eq!(
+            check_seed_width(member, 0),
+            Err(BaggingError::MemberIdTooLarge {
+                member,
+                limit: u32::MAX as usize,
+            })
+        );
+    }
+
+    #[test]
+    fn bagging_aggregate_realized_diagnostics() {
+        // Observe realized expanded rows, draws, and work at the assembly seam on a
+        // small successful fit; compare with preflight bounds and verify a model
+        // returns.
+        let units = units(3);
+        let spec = BaggingSpec::new(2, SamplingMode::Default, 3, 7, 0).with_limits(BaggingLimits {
+            max_expanded_rows_per_member: 16,
+            ..BaggingLimits::default()
+        });
+        let bound = expanded_rows_bound(&units, &spec).expect("preflight bound");
+        let spans: usize = units.iter().map(|unit| unit.outcomes.len()).sum();
+        let preflight_work = (spec.members as u128)
+            .saturating_mul(spec.sample_size as u128)
+            .saturating_mul(units.len() as u128)
+            .saturating_mul((2 * spans) as u128);
+        reset_realized_totals();
+        let mut fits = 0;
+        let candidate = assemble_candidate::<(), BaggingError>(
+            &units,
+            &spec,
+            true,
+            |error| error,
+            |_, _| {
+                fits += 1;
+                Ok(((), 0))
+            },
+            |_| 0,
+            |member, _, _| BaggingError::MemberIdTooLarge { member, limit: 0 },
+            |requested, limit| BaggingError::RetainedBytesExceeded { requested, limit },
+        )
+        .expect("small successful fit");
+
+        let (rows, draws) = realized_totals();
+        assert!(
+            rows <= bound * spec.members,
+            "realized expanded rows within the per-member preflight bound"
+        );
+        assert!(
+            draws <= spec.members as u64 * spec.sample_size as u64 * units.len() as u64,
+            "realized draws within the preflight draw bound"
+        );
+        let realized_work = (draws as u128) * (2 * spans) as u128;
+        assert!(
+            realized_work <= preflight_work,
+            "realized work within the preflight work bound"
+        );
+        assert!(
+            realized_work <= spec.limits.max_total_sequential_work as u128,
+            "realized work within the sequential work budget"
+        );
+        assert_eq!(candidate.members.len(), spec.members);
+        assert_eq!(fits, spec.members);
+    }
+
+    #[test]
+    fn bagging_member_vec_precedes_fit() {
+        // A 2^40 member-vector reservation cannot succeed; the M9 refusal must win
+        // before any member fit (or sampler draw).
+        let units = units(1);
+        let mut spec = BaggingSpec::new(1, SamplingMode::Disabled, 0, 7, 0);
+        spec.members = 1usize << 40;
+        reset_realized_totals();
+        let mut fits = 0;
+        let error = match assemble_candidate::<[u8; 8], BaggingError>(
+            &units,
+            &spec,
+            false,
+            |error| error,
+            |_, _| {
+                fits += 1;
+                Ok(([0u8; 8], 0))
+            },
+            |_| 0,
+            |member, _, _| BaggingError::MemberIdTooLarge { member, limit: 0 },
+            |requested, limit| BaggingError::RetainedBytesExceeded { requested, limit },
+        ) {
+            Ok(_) => panic!("reservation refusal must produce no candidate"),
+            Err(error) => error,
+        };
+        assert_eq!(fits, 0, "reservation refusal performs zero member fits");
+        assert_eq!(
+            realized_totals(),
+            (0, 0),
+            "reservation refusal performs zero draws"
+        );
+        assert!(
+            matches!(
+                error,
+                BaggingError::AllocationFailed {
+                    buffer: "bagging_members",
+                    ..
+                }
+            ),
+            "expected member-vector AllocationFailed, got {error:?}"
         );
     }
 }

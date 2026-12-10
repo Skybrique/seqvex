@@ -20,23 +20,30 @@ recommended deployment policy; `AllowLoss` is explicit.
 - Tree A/B: identity, without-replacement, with-replacement, and sequential
   bootstrap through the shared f64 sampler.
 - Tree C: identity and the integer methods through the shared f64 sampler;
-  `Default` and explicit sequential bootstrap route to
-  `sample_training_sequential_f32` with `SequentialLimits::default()`.
+  `Default` and explicit sequential bootstrap use the strict sampler with
+  `SequentialLimits` derived from the caller's `BaggingLimits`
+  (`max_units`/`max_support_spans`/`max_endpoint_scratch_bytes`/
+  `max_expanded_rows_per_member`/`max_total_sequential_work`). When the draw
+  count or a unit's covered span exceeds the compact `2^24` domain, that fit is
+  dispatched to the internal wide sampler (`sample_training_sequential_wide`);
+  compact replay is preserved.
 - OLS: identity and explicit without-replacement only.
 - Resampling is opt-in; shuffle is off by default.
 
-Sequential strict-`f32` sampling passes both layers. The bagger fails fast on
-its aggregate `BaggingLimits` (units, spans, scratch, work), then the sampler
-applies its own per-call limits and hard capacities for every member. Raising a
-bag limit cannot raise a sampler default, and one admitted call does not relax
-the aggregate cap. The bagger runs its preflight before fitting any member and
-returns its own `BaggingError` variants on rejection. Each member's sampler
-preflight runs before that member is fitted. Sampler errors are wrapped in
-`BaggingError::Sampling(..)`. A failed candidate is never published.
-Expanded-row arithmetic is checked: equality at
+The bagger runs its preflight before any member fit and before the member-vector
+reservation: checked aggregate sequential work (the saturated M8
+`TotalSequentialWorkExceeded { computed: u128, limit }` report is retained), then
+the per-member expanded budget with an aggregate `usize`-overflow check, then a
+fallible member-vector `try_reserve` (M9 `AllocationFailed { buffer, bytes }`),
+then each member's sampler, then the member fit. A member-vector refusal wins
+over the sampler (`WideCountUnsupported`) with zero draws and zero member fits.
+Sampler errors are wrapped in `BaggingError::Sampling(..)`. A failed candidate is
+never published. Expanded-row arithmetic is checked: equality at
 `max_expanded_rows_per_member` passes, a representable over-limit result is
-`ExpandedRowsExceeded`, and a checked-arithmetic overflow is
-`ExpandedRowsOverflow`.
+`ExpandedRowsExceeded`, and a checked-arithmetic overflow (per-member, or the
+aggregate `members × per-member` `usize` overflow) is `ExpandedRowsOverflow`.
+The member ceiling is `u32::MAX`; `fold_id` and `member` remain `u32`-width, and
+their width failures precede the sampler.
 
 The caller owns eligibility, cutoff, outcome provenance, preprocessing, and
 held-out membership. `support_cutoff: Option<i64>` validates declared support

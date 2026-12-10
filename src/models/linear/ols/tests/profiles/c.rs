@@ -251,3 +251,102 @@ fn c_rank_threshold_has_controls_on_each_side() {
     assert_eq!(above.diagnostics().required_rank, 2);
     assert!(above.diagnostics().rank_threshold.is_finite());
 }
+
+#[test]
+fn ols_r1_n_100k_changed_decision() {
+    let n = 100_000usize;
+    let features: Vec<_> = (0..n)
+        .map(|i| row32(&[1.0 + if i % 2 == 0 { 1.0e-5 } else { -1.0e-5 }]))
+        .collect();
+    let targets: Vec<f32> = (0..n).map(|i| features[i].as_slice()[0]).collect();
+    let selected: Vec<usize> = (0..n).collect();
+
+    let r1 = fit_f32(&features, &targets, &selected, &FitConfig32::default())
+        .expect("R1 must admit the tall well-conditioned fixture");
+    let d = r1.diagnostics();
+    assert_eq!((d.rows, d.features, d.intercept), (n, 1, true));
+    assert_eq!((d.rank, d.required_rank), (2, 2));
+    assert!(d.rank_threshold.is_finite());
+    assert!(d.rss_f32.is_finite());
+    assert!(r1.weights().as_slice()[0].is_finite());
+    assert!(r1.intercept().is_finite());
+
+    // The landed R0 policy is exactly reproduced by the equivalent multiplier
+    // c_rank = N / p, which rejects the same fixture.
+    let r0_cfg = FitConfig32 {
+        rank_threshold: n as f32 / 2.0,
+        ..FitConfig32::default()
+    };
+    assert!(matches!(
+        fit_f32(&features, &targets, &selected, &r0_cfg),
+        Err(FitError32::RankDeficient {
+            rank: 1,
+            required: 2
+        })
+    ));
+}
+
+#[test]
+fn ols_r1_converse_1e_8_rejects() {
+    let n = 100_000usize;
+    let features: Vec<_> = (0..n)
+        .map(|i| row32(&[if i % 2 == 0 { 1.0e-8 } else { -1.0e-8 }]))
+        .collect();
+    let targets: Vec<f32> = (0..n).map(|i| features[i].as_slice()[0]).collect();
+    let selected: Vec<usize> = (0..n).collect();
+    assert!(matches!(
+        fit_f32(&features, &targets, &selected, &FitConfig32::default()),
+        Err(FitError32::RankDeficient { .. })
+    ));
+}
+
+#[test]
+fn ols_r1_zero_multiplier_and_successful_diagnostics() {
+    let n = 100_000usize;
+    let features: Vec<_> = (0..n).map(|i| row32(&[i as f32 * 1.0e-3])).collect();
+    let targets: Vec<f32> = (0..n)
+        .map(|i| 2.0 * features[i].as_slice()[0] + 1.0)
+        .collect();
+    let selected: Vec<usize> = (0..n).collect();
+
+    let r1 = fit_f32(&features, &targets, &selected, &FitConfig32::default())
+        .expect("R1 well-conditioned fit");
+    let r0_cfg = FitConfig32 {
+        rank_threshold: n as f32 / 2.0,
+        ..FitConfig32::default()
+    };
+    let r0 = fit_f32(&features, &targets, &selected, &r0_cfg).expect("R0-equivalent fit");
+
+    // Coefficients, RSS, and rank are unchanged; only the reported threshold
+    // moves because the computed R0/R1 values differ for N > p.
+    assert_eq!(
+        r1.weights().as_slice()[0].to_bits(),
+        r0.weights().as_slice()[0].to_bits()
+    );
+    assert_eq!(r1.intercept().to_bits(), r0.intercept().to_bits());
+    assert_eq!(
+        r1.diagnostics().rss_f32.to_bits(),
+        r0.diagnostics().rss_f32.to_bits()
+    );
+    assert_eq!(r1.diagnostics().rank, r0.diagnostics().rank);
+    assert!(r0.diagnostics().rank_threshold > r1.diagnostics().rank_threshold);
+
+    // c_rank = 0 makes both policies report zero and keeps the exact-zero rule.
+    let zero_cfg = FitConfig32 {
+        rank_threshold: 0.0,
+        ..FitConfig32::default()
+    };
+    let zero = fit_f32(&features, &targets, &selected, &zero_cfg).expect("zero multiplier");
+    assert_eq!(zero.diagnostics().rank_threshold, 0.0);
+    assert_eq!(zero.diagnostics().rank, 2);
+}
+
+#[test]
+fn ols_rank_precedes_solution_finite() {
+    let features = vec![row32(&[1.0, 1.0]), row32(&[2.0, 2.0]), row32(&[3.0, 3.0])];
+    let targets = [1.0f32, 2.0, 3.0];
+    assert!(matches!(
+        fit_f32(&features, &targets, &[0, 1, 2], &FitConfig32::default()),
+        Err(FitError32::RankDeficient { .. })
+    ));
+}

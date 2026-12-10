@@ -1094,3 +1094,148 @@ fn shared_oracle_preserves_large_offset_integer_sse() {
         sse64(&targets).1,
     );
 }
+
+#[test]
+fn conditional_sse_term_preserves_finite_bits_and_recovers_overflow() {
+    // Finite square: Profile C keeps the landed (p*p)/n bits.
+    let overlap = sse_term::<f32>(3.5, 3.0);
+    assert_eq!(overlap.to_bits(), 0x4082_AAAB);
+    // Uniform reordering p*(p/n) changes the finite-square bit; the conditional
+    // policy must not take this branch when p*p is finite.
+    let uniform = 3.5_f32 * (3.5_f32 / 3.0_f32);
+    assert_eq!(uniform.to_bits(), 0x4082_AAAA);
+    assert_ne!(overlap.to_bits(), uniform.to_bits());
+    // Square overflow: p*p is non-finite, so p*(p/n) recovers a finite term.
+    let p = 2.0_f32.powi(70);
+    let n = 2.0_f32.powi(30);
+    let recovered = sse_term::<f32>(p, n);
+    assert!(recovered.is_finite());
+    assert_eq!(recovered.to_bits(), 2.0_f32.powi(110).to_bits());
+    // Profile A keeps the original order: an overflowing square stays non-finite.
+    assert!(!sse_term::<f64>(1e200, 1.0).is_finite());
+}
+
+#[test]
+fn conditional_sse_keeps_confidence_split_end_to_end() {
+    let features = rows32(&[&[0.0], &[0.0], &[0.0], &[1.0], &[1.0], &[1.0]]);
+    let targets: [f32; 6] = [
+        f32::from_bits(0x0000_0000),
+        f32::from_bits(0x3e12_4925),
+        f32::from_bits(0x3f92_4925),
+        f32::from_bits(0x0000_0000),
+        f32::from_bits(0x3e12_4925),
+        f32::from_bits(0x3f93_3d45),
+    ];
+    let config = TreeFitConfig {
+        min_samples_leaf: 3,
+        max_depth: 1,
+        max_leaves: 2,
+        ..TreeFitConfig::default()
+    };
+    let (plan, trace) = fit32(&features, &targets, &selected_all(6), config);
+    assert!(
+        plan.nodes[0].split_parts().is_some(),
+        "conditional fallback must keep the finite-square root split"
+    );
+    let selected = trace
+        .iter()
+        .find(|candidate| candidate.node == 0 && candidate.valid && candidate.selected)
+        .expect("selected root candidate");
+    assert_eq!(selected.lo.expect("lo bound").to_bits(), 0x33a1_3e00);
+}
+
+#[test]
+fn count_conversion_is_rn_even_and_checked() {
+    assert_eq!(convert_count::<f32>(6, 0).expect("count"), 6.0);
+    assert!(convert_count::<f32>(0, 0).is_err());
+    assert!(convert_count::<f32>(1 << 40, 0).expect("count").is_finite());
+    // 2^53 + 1 is a tie between 2^53 and 2^53 + 2 in f64; RN-even picks 2^53.
+    assert_eq!(
+        convert_count::<f64>((1_u64 << 53) + 1, 0).expect("count"),
+        (1_u64 << 53) as f64
+    );
+    // Profile C counts at 2^24+1, 1e9, 1e12 round RN-even (no hidden f64).
+    assert_eq!(
+        convert_count::<f32>((1 << 24) + 1, 0).expect("count"),
+        ((1_u64 << 24) + 1) as f32
+    );
+    assert_eq!(
+        convert_count::<f32>(1_000_000_000, 0).expect("count"),
+        1_000_000_000_u64 as f32
+    );
+    assert_eq!(
+        convert_count::<f32>(1_000_000_000_000, 0).expect("count"),
+        1_000_000_000_000_u64 as f32
+    );
+}
+
+#[test]
+fn uniform_reordering_rejects_six_row_root_split() {
+    // Same six-row fixture as the conditional end-to-end control.
+    let t: [f32; 6] = [
+        f32::from_bits(0x0000_0000),
+        f32::from_bits(0x3e12_4925),
+        f32::from_bits(0x3f92_4925),
+        f32::from_bits(0x0000_0000),
+        f32::from_bits(0x3e12_4925),
+        f32::from_bits(0x3f93_3d45),
+    ];
+    let u = <f32 as Scalar>::UNIT_ROUNDOFF;
+    let uniform_term = |p: f32, n: f32| -> f32 { p * (p / n) };
+
+    let mut pp = CompSum::new();
+    let mut pq = CompSum::new();
+    for &ti in &t {
+        let d = ti - t[0];
+        pp.add(d);
+        pq.add(d * d);
+    }
+    let p = pp.corrected();
+    let q = pq.corrected();
+
+    let mut pl = CompSum::new();
+    let mut ql = CompSum::new();
+    for &ti in &t[0..3] {
+        let d = ti - t[0];
+        pl.add(d);
+        ql.add(d * d);
+    }
+    let left_d = pl.corrected();
+    let left_q = ql.corrected();
+
+    let mut pr = CompSum::new();
+    let mut qr = CompSum::new();
+    for &ti in t[3..6].iter().rev() {
+        let d = ti - t[5];
+        pr.add(d);
+        qr.add(d * d);
+    }
+    let right_d = pr.corrected();
+    let right_q = qr.corrected();
+
+    let lo_for = |parent_term: f32, left_term: f32, right_term: f32| -> f32 {
+        let parent_sse = q - parent_term;
+        let b_parent = (16.0 * u) * (q + parent_term);
+        let total = (left_q - left_term) + (right_q - right_term);
+        let b_candidate = (16.0 * u) * (((left_q + left_term) + right_q) + right_term);
+        let gain = parent_sse - total;
+        let b_gain = b_parent + b_candidate;
+        gain - b_gain
+    };
+
+    let conditional = lo_for(
+        sse_term::<f32>(p, 6.0),
+        sse_term::<f32>(left_d, 3.0),
+        sse_term::<f32>(right_d, 3.0),
+    );
+    let uniform = lo_for(
+        uniform_term(p, 6.0),
+        uniform_term(left_d, 3.0),
+        uniform_term(right_d, 3.0),
+    );
+
+    assert_eq!(conditional.to_bits(), 0x33a1_3e00);
+    assert!(conditional > 0.0);
+    assert_eq!(uniform.to_bits(), 0xb33d_8300);
+    assert!(uniform <= 0.0);
+}

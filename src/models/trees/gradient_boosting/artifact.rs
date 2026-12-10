@@ -982,4 +982,46 @@ mod tests {
             .collect();
         assert_eq!(before, after);
     }
+
+    #[test]
+    fn artifact_limits_reject_zero_and_above_hard_caps() {
+        // Start from valid limits and change one field at a time. `max_total_nodes`
+        // and `max_retained_bytes` each reject 0 and `MAX_* + 1`, with the matching
+        // `InvalidSpec` field in all four cases.
+        let mut zero_nodes = ample_limits();
+        zero_nodes.max_total_nodes = 0;
+        assert_eq!(
+            zero_nodes.validate().unwrap_err(),
+            GradientBoostingError::InvalidSpec {
+                field: "limits.max_total_nodes",
+            }
+        );
+
+        let mut over_nodes = ample_limits();
+        over_nodes.max_total_nodes = MAX_TOTAL_NODES + 1;
+        assert_eq!(
+            over_nodes.validate().unwrap_err(),
+            GradientBoostingError::InvalidSpec {
+                field: "limits.max_total_nodes",
+            }
+        );
+
+        let mut zero_retained = ample_limits();
+        zero_retained.max_retained_bytes = 0;
+        assert_eq!(
+            zero_retained.validate().unwrap_err(),
+            GradientBoostingError::InvalidSpec {
+                field: "limits.max_retained_bytes",
+            }
+        );
+
+        let mut over_retained = ample_limits();
+        over_retained.max_retained_bytes = MAX_RETAINED_BYTES + 1;
+        assert_eq!(
+            over_retained.validate().unwrap_err(),
+            GradientBoostingError::InvalidSpec {
+                field: "limits.max_retained_bytes",
+            }
+        );
+    }
 }

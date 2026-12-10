@@ -4,8 +4,11 @@ use std::mem::size_of;
 
 use super::scoring::Scalar;
 
+/// Live admission pair: a `DuplicateEntry` (two `usize`) plus a slot (`usize`),
+/// 24 bytes per row on a 64-bit target (widened from 16 after the `u32`→`usize`
+/// change).
 pub(crate) fn admission_bytes(n: usize) -> Option<usize> {
-    n.checked_mul(2 * size_of::<usize>())
+    n.checked_mul(3 * size_of::<usize>())
 }
 
 pub(crate) fn fit_row_bytes<P: Scalar>(n: usize) -> Option<usize> {

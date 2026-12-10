@@ -67,6 +67,23 @@ capacity, allocation, and work-budget breaches are typed errors. Defaults are
 conservative requested-payload bounds for the pinned 2K layout are 156,176 bytes
 (f32) and 180,776 bytes (f64), including reserved output nodes.
 
+**Profile C overflow-only SSE fallback.** For each `p*p/n` term the fitter keeps
+the landed `(p*p)/n` whenever `p*p` is finite and evaluates `p*(p/n)` only when
+the square overflows. Profile A (`f64`) retains the original order. The landed
+confidence grouping is unchanged: `b_parent` separately, the single combined
+`b_candidate` sum scaled once, and separate `b_left`/`b_right` child checks; the
+parent guard returns `NumericalFailure`, and selection/tie order is unchanged.
+
+**Count rounding.** Row indices remain `usize`; each exact division count is
+converted once directly from `u64` to the profile scalar with round-to-nearest,
+ties-to-even, then checked finite and positive. Profile C declares precision
+loss above `2^24` (no exact-`f32`-count claim); `f64` is exact through `2^53`.
+
+**Budgets.** `max_workspace_bytes` and `max_split_evaluations` are caller
+per-call budgets, not hard ceilings: a caller may raise them, and a breach is the
+typed `Capacity`/`WorkBudgetExceeded` error with no candidate and the active
+model unchanged.
+
 ## Micro-batch
 
 Prediction may be micro-batched because each output depends only on its own

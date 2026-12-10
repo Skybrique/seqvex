@@ -7,6 +7,7 @@ use crate::models::aggregate::MeanError;
 use super::super::decision_tree::{DecisionTreeError, TreeServingConversionError};
 
 /// Fit-time failure.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExtraTreesFitError {
     /// Whole-array feature and target lengths differ.
@@ -58,6 +59,12 @@ pub enum ExtraTreesFitError {
     RawDrawBudgetExhausted { member: usize, path: u64 },
     /// The 32-word per-request rejection cap was reached.
     DrawRejectionCapExceeded { member: usize, path: u64 },
+    /// An exact score exceeded the representable exact range.
+    ExactScoreRangeExceeded { member: usize, path: u64 },
+    /// Exact scratch exceeded the reserved limb bound.
+    ExactScratchOverflow { member: usize, path: u64 },
+    /// Exact divisor construction exceeded the reserved limb bound.
+    ExactDivisorOverflow { member: usize, path: u64 },
     /// The built forest failed structural admission.
     Model(ExtraTreesModelError),
 }
@@ -124,6 +131,18 @@ impl fmt::Display for ExtraTreesFitError {
             Self::DrawRejectionCapExceeded { member, path } => write!(
                 formatter,
                 "draw rejection cap exceeded at member {member} path {path}"
+            ),
+            Self::ExactScoreRangeExceeded { member, path } => write!(
+                formatter,
+                "exact score range exceeded at member {member} path {path}"
+            ),
+            Self::ExactScratchOverflow { member, path } => write!(
+                formatter,
+                "exact scratch overflow at member {member} path {path}"
+            ),
+            Self::ExactDivisorOverflow { member, path } => write!(
+                formatter,
+                "exact divisor overflow at member {member} path {path}"
             ),
             Self::Model(error) => write!(formatter, "{error}"),
         }
@@ -327,6 +346,32 @@ impl std::error::Error for ExtraTreesPredictError {
             } => Some(source),
             Self::Aggregation { cause, .. } => Some(cause),
             _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn et_public_error_mapping() {
+        for (error, needle) in [
+            (
+                ExtraTreesFitError::ExactScoreRangeExceeded { member: 1, path: 2 },
+                "exact score range exceeded",
+            ),
+            (
+                ExtraTreesFitError::ExactScratchOverflow { member: 1, path: 2 },
+                "exact scratch overflow",
+            ),
+            (
+                ExtraTreesFitError::ExactDivisorOverflow { member: 1, path: 2 },
+                "exact divisor overflow",
+            ),
+        ] {
+            assert!(error.to_string().contains(needle), "display {error}");
+            assert!(std::error::Error::source(&error).is_none());
         }
     }
 }

@@ -81,7 +81,7 @@ only after preflight, and never calls the legacy `f64` sampler.
 
 `SequentialLimits` is per call, not an aggregate bag limit:
 
-| Field | Default | Inclusive ceiling |
+| Field | Default | Former validation ceiling (lifted) |
 |---|---:|---:|
 | `max_units` | 65,536 | 1,048,576 |
 | `max_support_spans` | 1,000,000 | 16,777,216 |
@@ -89,8 +89,12 @@ only after preflight, and never calls the legacy `f64` sampler.
 | `max_expanded_rows` | 1,000,000 | 16,777,216 |
 | `max_work_cells` | 1,000,000,000 | 1,000,000,000,000 |
 
-Each field is admitted in `1..=ceiling`; zero and above-ceiling values return
+The defaults are unchanged. The former fixed validation ceilings are now
+advisory and are **not enforced**: an explicit caller budget may exceed them and
+is treated as the caller-configured budget. Only a zero budget returns
 `InvalidLimits` with the exact field spelling and widened values.
+`SequentialLimits::default()` is unchanged, so caller code that omits a limit
+sees the same behavior as before.
 
 The strict preflight order is: limits, admitted mode, sample size, unit
 presence, row/support shape and order, missing support, inherited `2^53`
@@ -103,6 +107,25 @@ charge is `64*S + 64*U + 256` bytes, expanded rows are
 are subject to the strict `2^24` union bound; unused gaps and the total across
 units are not. Every caller-reachable typed rejection consumes zero selection
 and shuffle draws.
+
+Retained numerical limits (not caller budgets): the `2^53` outcome span (exactly
+`2^53` passes, `2^53+1` is `OutcomeSpanOverflow`), the compact `2^24` draw-count
+and per-unit covered-span domain, and the internal wide draw boundary `2^53-1`
+with a separate exact-`f64` operand domain of `2^53`.
+
+### Internal wide path
+
+The wider sequential path is crate-internal (no public signature, no
+`pub use`) and is used by the bagging wrappers under #106. It mirrors the strict
+validation and draw order but uses `f64` stored weights, max normalization,
+`Q = 2^32` round-half-up tickets with a positive floor, and the same one-draw
+selection and presentation rules. Its draw-count boundary is `2^53-1`
+(`2^53` returns `WideCountUnsupported` before any allocation or draw); the
+separate operand domain is `2^53` for individual lengths, ticks, per-unit
+covered ticks, and concurrency. Defensive `WideOperandUnsupported`,
+`WideZeroWeight`, `WideWeightOverflow`, and `WideTicketOverflow` cases are
+reachable only through private seams. There is no compact fallback, and no
+cross-route bitwise equality is claimed outside the compact domain.
 
 Weights use only `f32`: for each unit, sum
 `length_f32 / (1.0_f32 + concurrency_f32)` over spans and ascending covered
@@ -154,8 +177,16 @@ Preflight is staged and every failure happens before the generator exists:
   allocation, so a work overflow returns before any output buffer is allocated.
 - Byte bounds use `size_of::<T>()` and `isize::MAX`; element counts use
   `usize::MAX`. Checked `u128` overflow maps to a typed error.
-- Allocation failure after a passing check aborts; it is not a typed error.
-- Every typed preflight failure consumes zero draws.
+- Allocation failure on the compact path after a passing check aborts; it is not
+  a typed error.
+- The internal wide path reserves its plan, ticket, and realized-output buffers
+  fallibly and returns typed `AllocationFailed { buffer, bytes }`. A plan or
+  ticket-vector reservation failure occurs before any draw; a realized-output
+  reservation failure occurs after private selection, returns no
+  `TrainingSample`, and leaves caller state unchanged.
+- Every typed preflight failure consumes zero draws. A post-selection wide
+  output-allocation failure has already consumed its selection draws but still
+  publishes no sample.
 
 Errors are `#[non_exhaustive]`: `ZeroSampleSize`, `NoEligibleUnits`,
 `EmptyUnitRows`, `UnitRowsOutOfOrder`, `SequenceOutOfOrder`,
@@ -165,7 +196,9 @@ Errors are `#[non_exhaustive]`: `ZeroSampleSize`, `NoEligibleUnits`,
 `InvalidLimits`, `UnsupportedMode`, `F32CountUnsupported`,
 `F32SpanUnsupported`, `UnitLimitExceeded`, `SupportSpanLimitExceeded`,
 `EndpointScratchExceeded`, `ExpandedRowsExceeded`, `WorkLimitExceeded`,
-`ArithmeticOverflow`, `F32WeightUnderflow`, and `F32WeightQuantumOverflow`.
+`ArithmeticOverflow`, `F32WeightUnderflow`, `F32WeightQuantumOverflow`,
+`AllocationFailed`, `WideCountUnsupported`, `WideOperandUnsupported`,
+`WideZeroWeight`, `WideWeightOverflow`, and `WideTicketOverflow`.
 
 ## Replay
 

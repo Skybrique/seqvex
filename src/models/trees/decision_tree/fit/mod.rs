@@ -325,8 +325,12 @@ impl TreeFitResult32 {
 
 trait Scalar: Copy + PartialOrd + PartialEq + fmt::Debug + Default + Send + Sync + 'static {
     const UNIT_ROUNDOFF: Self;
+    /// Whether the Profile C conditional SSE fallback applies.
+    const CONDITIONAL_SSE: bool;
     fn zero() -> Self;
     fn from_usize(value: usize) -> Self;
+    /// Exact `u64` count converted once to the profile scalar (RN-even).
+    fn from_u64(value: u64) -> Self;
     fn is_finite(self) -> bool;
     fn bits(self) -> u64;
     fn add(self, rhs: Self) -> Self;
@@ -338,13 +342,17 @@ trait Scalar: Copy + PartialOrd + PartialEq + fmt::Debug + Default + Send + Sync
 }
 
 macro_rules! impl_scalar {
-    ($ty:ty, $u:expr) => {
+    ($ty:ty, $u:expr, $cond:expr) => {
         impl Scalar for $ty {
             const UNIT_ROUNDOFF: Self = $u;
+            const CONDITIONAL_SSE: bool = $cond;
             fn zero() -> Self {
                 0.0
             }
             fn from_usize(value: usize) -> Self {
+                value as $ty
+            }
+            fn from_u64(value: u64) -> Self {
                 value as $ty
             }
             fn is_finite(self) -> bool {
@@ -375,8 +383,8 @@ macro_rules! impl_scalar {
     };
 }
 
-impl_scalar!(f32, f32::from_bits(0x3380_0000)); // 2^-24
-impl_scalar!(f64, f64::from_bits(0x3ca0_0000_0000_0000)); // 2^-53
+impl_scalar!(f32, f32::from_bits(0x3380_0000), true); // 2^-24, Profile C
+impl_scalar!(f64, f64::from_bits(0x3ca0_0000_0000_0000), false); // 2^-53, Profile A
 
 trait FeatureRow<T: Scalar> {
     fn width(&self) -> usize;
@@ -884,6 +892,37 @@ where
     })
 }
 
+/// Single RN-even `u64` count conversion checked finite and positive.
+///
+/// Row indices stay `usize`; the exact count is converted once per division
+/// site to the profile scalar.
+fn convert_count<T: Scalar>(count: u64, node: usize) -> Result<T, TreeFitError> {
+    let value = T::from_u64(count);
+    if value.is_finite() && value > T::zero() {
+        Ok(value)
+    } else {
+        Err(TreeFitError::NumericalFailure { node })
+    }
+}
+
+/// `p*p/n` with the Profile C conditional fallback.
+///
+/// Profile C keeps the landed `(p*p)/n` whenever `p*p` is finite and evaluates
+/// `p*(p/n)` only on square overflow. Profile A (f64) keeps the original order.
+fn sse_term<T: Scalar>(p: T, n: T) -> T {
+    if T::CONDITIONAL_SSE {
+        let square = p.mul(p);
+        if square.is_finite() {
+            square.div(n)
+        } else {
+            let p_over_n = p.div(n);
+            p.mul(p_over_n)
+        }
+    } else {
+        p.mul(p).div(n)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn evaluate_node<T: Scalar, R: FeatureRow<T>>(
     features: &[R],
@@ -902,7 +941,7 @@ fn evaluate_node<T: Scalar, R: FeatureRow<T>>(
     trace: &mut Option<&mut Vec<CandidateTrace<T>>>,
 ) -> Result<NodeDecision<T>, TreeFitError> {
     let n = rows.len();
-    let n_t = T::from_usize(n);
+    let n_t = convert_count::<T>(n as u64, node_index)?;
     let c_parent = targets[rows[0]];
     let mut parent_p = CompSum::new();
     let mut parent_q = CompSum::new();
@@ -913,10 +952,11 @@ fn evaluate_node<T: Scalar, R: FeatureRow<T>>(
     }
     let p = parent_p.corrected();
     let q = parent_q.corrected();
-    let parent_sse = q.sub(p.mul(p).div(n_t));
+    let parent_term = sse_term(p, n_t);
+    let parent_sse = q.sub(parent_term);
     let b_parent = T::from_usize(16)
         .mul(T::UNIT_ROUNDOFF)
-        .mul(q.add(p.mul(p).div(n_t)));
+        .mul(q.add(parent_term));
     let leaf_value = c_parent.add(p.div(n_t));
     if !parent_sse.is_finite() || !b_parent.is_finite() || !leaf_value.is_finite() {
         return Err(TreeFitError::NumericalFailure { node: node_index });
@@ -1031,21 +1071,20 @@ fn evaluate_node<T: Scalar, R: FeatureRow<T>>(
                 continue;
             }
 
-            let n_l_t = T::from_usize(n_l);
-            let n_r_t = T::from_usize(n_r);
+            let n_l_t = convert_count::<T>(n_l as u64, node_index)?;
+            let n_r_t = convert_count::<T>(n_r as u64, node_index)?;
             let left_d_k = pre_d[k];
             let left_q_k = pre_q[k];
             let right_d_k = suf_d[k + 1];
             let right_q_k = suf_q[k + 1];
-            let left_sse = left_q_k.sub(left_d_k.mul(left_d_k).div(n_l_t));
-            let right_sse = right_q_k.sub(right_d_k.mul(right_d_k).div(n_r_t));
+            let left_term = sse_term(left_d_k, n_l_t);
+            let right_term = sse_term(right_d_k, n_r_t);
+            let left_sse = left_q_k.sub(left_term);
+            let right_sse = right_q_k.sub(right_term);
             let total = left_sse.add(right_sse);
-            let b_candidate = T::from_usize(16).mul(T::UNIT_ROUNDOFF).mul(
-                left_q_k
-                    .add(left_d_k.mul(left_d_k).div(n_l_t))
-                    .add(right_q_k)
-                    .add(right_d_k.mul(right_d_k).div(n_r_t)),
-            );
+            let b_candidate = T::from_usize(16)
+                .mul(T::UNIT_ROUNDOFF)
+                .mul(left_q_k.add(left_term).add(right_q_k).add(right_term));
             let gain = parent_sse.sub(total);
             let b_gain = b_parent.add(b_candidate);
             let lo = gain.sub(b_gain);
@@ -1059,10 +1098,10 @@ fn evaluate_node<T: Scalar, R: FeatureRow<T>>(
             }
             let b_left = T::from_usize(16)
                 .mul(T::UNIT_ROUNDOFF)
-                .mul(left_q_k.add(left_d_k.mul(left_d_k).div(n_l_t)));
+                .mul(left_q_k.add(left_term));
             let b_right = T::from_usize(16)
                 .mul(T::UNIT_ROUNDOFF)
-                .mul(right_q_k.add(right_d_k.mul(right_d_k).div(n_r_t)));
+                .mul(right_q_k.add(right_term));
             if left_sse < b_left.neg() || right_sse < b_right.neg() {
                 return Err(TreeFitError::NumericalFailure { node: node_index });
             }

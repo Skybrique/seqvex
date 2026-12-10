@@ -23,7 +23,7 @@ pub struct FitConfig32 {
     pub max_workspace_bytes: usize,
     /// Optional maximum feature count.
     pub max_features: Option<usize>,
-    /// Rank policy constant `c_rank` in `tau = c_rank · max(N, p) · u32 · |R₀₀|`.
+    /// Rank policy constant `c_rank` in `tau = c_rank · max(p, 1) · u32 · |R₀₀|` (R1, Profile C).
     pub rank_threshold: f32,
 }
 
@@ -193,6 +193,46 @@ impl_native_fit_error_display!(FitError32);
 impl std::error::Error for FitError32 {}
 
 /// Fits dense, unweighted OLS from native `f32` rows and targets.
+#[cfg(test)]
+mod test_hooks {
+    use std::cell::Cell;
+
+    thread_local! {
+        static FORCE_SIZE_OVERFLOW: Cell<bool> = const { Cell::new(false) };
+        static FORCE_SOLUTION_ALLOC_FAIL: Cell<bool> = const { Cell::new(false) };
+        static SOLVE_HOOK_CALLS: Cell<usize> = const { Cell::new(0) };
+        static INJECT_NONFINITE_SOLUTION: Cell<bool> = const { Cell::new(false) };
+    }
+
+    pub(super) fn set_force_size_overflow(value: bool) {
+        FORCE_SIZE_OVERFLOW.with(|slot| slot.set(value));
+    }
+    pub(super) fn set_force_solution_alloc_fail(value: bool) {
+        FORCE_SOLUTION_ALLOC_FAIL.with(|slot| slot.set(value));
+    }
+    pub(super) fn reset_solve_hook() {
+        SOLVE_HOOK_CALLS.with(|slot| slot.set(0));
+    }
+    pub(super) fn note_solve_hook() {
+        SOLVE_HOOK_CALLS.with(|slot| slot.set(slot.get() + 1));
+    }
+    pub(super) fn solve_hook_calls() -> usize {
+        SOLVE_HOOK_CALLS.with(Cell::get)
+    }
+    pub(super) fn set_inject_nonfinite_solution(value: bool) {
+        INJECT_NONFINITE_SOLUTION.with(|slot| slot.set(value));
+    }
+    pub(super) fn size_overflow_injected() -> bool {
+        FORCE_SIZE_OVERFLOW.with(|slot| slot.replace(false))
+    }
+    pub(super) fn solution_alloc_injected() -> bool {
+        FORCE_SOLUTION_ALLOC_FAIL.with(|slot| slot.replace(false))
+    }
+    pub(super) fn inject_nonfinite_solution() -> bool {
+        INJECT_NONFINITE_SOLUTION.with(|slot| slot.replace(false))
+    }
+}
+
 pub fn fit_f32(
     features: &[Vector],
     targets: &[f32],
@@ -247,8 +287,19 @@ pub fn fit_f32(
     let block = recommended_block_size::<f32>(rows, p);
     let f32_bytes = std::mem::size_of::<f32>();
     let usize_bytes = std::mem::size_of::<usize>();
-    let size_overflow = || FitError32::SizeOverflow { rows, features: p };
-    let a_bytes = rows
+    #[cfg(test)]
+    let size_rows = if test_hooks::size_overflow_injected() {
+        usize::MAX
+    } else {
+        rows
+    };
+    #[cfg(not(test))]
+    let size_rows = rows;
+    let size_overflow = || FitError32::SizeOverflow {
+        rows: size_rows,
+        features: p,
+    };
+    let a_bytes = size_rows
         .checked_mul(p)
         .and_then(|cells| cells.checked_mul(f32_bytes))
         .ok_or_else(size_overflow)?;
@@ -311,6 +362,14 @@ pub fn fit_f32(
         requested_bytes: p.saturating_mul(usize_bytes),
         source: AllocationSource::Std,
     })?;
+    #[cfg(test)]
+    if test_hooks::solution_alloc_injected() {
+        return Err(FitError32::AllocationFailed {
+            buffer: "f32 solution",
+            requested_bytes: solution_bytes,
+            source: AllocationSource::Std,
+        });
+    }
     let mut solution = try_vec_native(p, 0.0f32).map_err(|_| FitError32::AllocationFailed {
         buffer: "f32 solution",
         requested_bytes: solution_bytes,
@@ -378,7 +437,7 @@ pub fn fit_f32(
             Spec::<ColPivQrParams, f32>::default(),
         );
         let first = a[(0, 0)].abs();
-        let tau = config.rank_threshold * (rows.max(p) as f32) * U32_ROUNDOFF * first;
+        let tau = config.rank_threshold * (p.max(1) as f32) * U32_ROUNDOFF * first;
         applied_tau = tau;
         let mut rank = 0usize;
         for k in 0..size {
@@ -400,6 +459,13 @@ pub fn fit_f32(
         );
         for (i, value) in solution.iter_mut().enumerate() {
             *value = rhs[(i, 0)];
+        }
+        #[cfg(test)]
+        {
+            test_hooks::note_solve_hook();
+            if test_hooks::inject_nonfinite_solution() {
+                solution[0] = f32::NAN;
+            }
         }
     }
     drop(mem);
@@ -461,4 +527,135 @@ fn try_matrix_f32(rows: usize, cols: usize) -> Result<Mat<f32>, TryReserveError>
     matrix.try_reserve(rows, cols)?;
     matrix.resize_with(rows, cols, |_, _| 0.0);
     Ok(matrix)
+}
+
+#[cfg(test)]
+mod precedence_tests {
+    use super::*;
+
+    fn rows(values: &[&[f32]]) -> Vec<Vector> {
+        values.iter().map(|v| Vector::from_slice(v)).collect()
+    }
+
+    #[test]
+    fn ols_duplicate_precedes_nonfinite() {
+        let features = rows(&[&[0.0], &[1.0]]);
+        let targets = [0.0f32, f32::NAN];
+        assert!(matches!(
+            fit_f32(&features, &targets, &[0, 1, 1], &FitConfig32::default()),
+            Err(FitError32::DuplicateIndex { index: 1 })
+        ));
+    }
+
+    #[test]
+    fn ols_rank_config_precedes_workspace() {
+        let features = rows(&[&[0.0], &[1.0]]);
+        let targets = [0.0f32, 1.0];
+        let invalid = FitConfig32 {
+            rank_threshold: f32::NAN,
+            max_workspace_bytes: 1,
+            ..FitConfig32::default()
+        };
+        assert!(matches!(
+            fit_f32(&features, &targets, &[0, 1], &invalid),
+            Err(FitError32::InvalidRankThreshold { .. })
+        ));
+        let low = FitConfig32 {
+            max_workspace_bytes: 1,
+            ..FitConfig32::default()
+        };
+        assert!(matches!(
+            fit_f32(&features, &targets, &[0, 1], &low),
+            Err(FitError32::Capacity { .. })
+        ));
+    }
+
+    #[test]
+    fn ols_workspace_precedes_nonfinite() {
+        let features = rows(&[&[0.0], &[1.0]]);
+        let targets = [0.0f32, f32::NAN];
+        let low = FitConfig32 {
+            max_workspace_bytes: 1,
+            ..FitConfig32::default()
+        };
+        assert!(matches!(
+            fit_f32(&features, &targets, &[0, 1], &low),
+            Err(FitError32::Capacity { .. })
+        ));
+    }
+
+    #[test]
+    fn ols_size_precedes_nonfinite() {
+        let features = rows(&[&[0.0], &[1.0]]);
+        let targets = [0.0f32, f32::NAN];
+        test_hooks::set_force_size_overflow(true);
+        let error = fit_f32(&features, &targets, &[0, 1], &FitConfig32::default()).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                FitError32::SizeOverflow {
+                    rows: usize::MAX,
+                    features: 2
+                }
+            ),
+            "got {error:?}"
+        );
+        assert!(matches!(
+            fit_f32(&features, &targets, &[0, 1], &FitConfig32::default()),
+            Err(FitError32::NonFiniteTrainingValue { row: 1, column: 1 })
+        ));
+    }
+
+    #[test]
+    fn ols_allocation_precedes_nonfinite() {
+        let features = rows(&[&[0.0], &[1.0]]);
+        let targets = [0.0f32, f32::NAN];
+        test_hooks::set_force_solution_alloc_fail(true);
+        let error = fit_f32(&features, &targets, &[0, 1], &FitConfig32::default()).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                FitError32::AllocationFailed {
+                    buffer: "f32 solution",
+                    requested_bytes: 8,
+                    source: AllocationSource::Std,
+                }
+            ),
+            "got {error:?}"
+        );
+        assert!(matches!(
+            fit_f32(&features, &targets, &[0, 1], &FitConfig32::default()),
+            Err(FitError32::NonFiniteTrainingValue { row: 1, column: 1 })
+        ));
+    }
+
+    #[test]
+    fn ols_rank_precedes_solution_finite() {
+        test_hooks::reset_solve_hook();
+        let features = rows(&[&[1.0, 1.0], &[2.0, 2.0], &[3.0, 3.0]]);
+        let targets = [1.0f32, 2.0, 3.0];
+        let error = fit_f32(&features, &targets, &[0, 1, 2], &FitConfig32::default()).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                FitError32::RankDeficient {
+                    rank: 2,
+                    required: 3
+                }
+            ),
+            "got {error:?}"
+        );
+        assert_eq!(test_hooks::solve_hook_calls(), 0);
+
+        test_hooks::set_inject_nonfinite_solution(true);
+        test_hooks::reset_solve_hook();
+        let features = rows(&[&[0.0], &[1.0], &[2.0]]);
+        let targets = [0.0f32, 1.0, 2.0];
+        let error = fit_f32(&features, &targets, &[0, 1, 2], &FitConfig32::default()).unwrap_err();
+        assert!(
+            matches!(error, FitError32::NumericalFailure),
+            "got {error:?}"
+        );
+        assert_eq!(test_hooks::solve_hook_calls(), 1);
+    }
 }

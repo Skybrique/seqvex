@@ -9,7 +9,8 @@ use seqvex::models::trees::decision_tree::{
 };
 use seqvex::models::trees::gradient_boosting::{
     ArtifactField, GradientBoosting, GradientBoosting64, GradientBoostingArtifactLimits,
-    GradientBoostingError, GradientBoostingSpec32, GradientBoostingSpec64, SXGB_ARTIFACT_DOMAIN,
+    GradientBoostingError, GradientBoostingSpec32, GradientBoostingSpec64,
+    MAX_DECODER_SCRATCH_BYTES, MAX_RETAINED_BYTES, MAX_TOTAL_NODES, SXGB_ARTIFACT_DOMAIN,
     SXGB_MAGIC, SXGB_VERSION, ServingField, ServingProfile, fit_f32, fit_f64,
 };
 
@@ -310,6 +311,33 @@ fn a_round_trip_is_bitwise() {
     let model = fit64(2);
     let bytes = model.export_to().unwrap();
     let restored = GradientBoosting64::import_from(&bytes, limits()).unwrap();
+    assert_a_serving_bits(&model, &restored);
+}
+
+#[test]
+fn gb_artifact_roundtrip_after_raised_limits() {
+    let model = fit64(2);
+    let probes = [Vector64::from_slice(&[0.0]), Vector64::from_slice(&[1.0])];
+    let before: Vec<f64> = probes
+        .iter()
+        .map(|probe| model.predict(probe).unwrap())
+        .collect();
+    let bytes = model.export_to().unwrap();
+    let hard = GradientBoostingArtifactLimits {
+        max_total_nodes: MAX_TOTAL_NODES,
+        max_retained_bytes: MAX_RETAINED_BYTES,
+        max_decoder_scratch_bytes: MAX_DECODER_SCRATCH_BYTES,
+        ..limits()
+    };
+    let restored = GradientBoosting64::import_from(&bytes, hard).unwrap();
+    let after: Vec<f64> = probes
+        .iter()
+        .map(|probe| restored.predict(probe).unwrap())
+        .collect();
+    assert_eq!(
+        before, after,
+        "hard-cap round trip must preserve predictions"
+    );
     assert_a_serving_bits(&model, &restored);
 }
 
@@ -744,6 +772,88 @@ fn encoded_retained_scratch_and_node_caps_are_independent() {
             field: "node_count",
             value: 3,
             limit: 1,
+        }
+    );
+}
+
+#[test]
+fn gb_artifact_import_node_cap() {
+    let small = artifact_a(
+        0.0,
+        1,
+        16,
+        &[vec![
+            Node64::Split {
+                feature: 0,
+                threshold: 0.0,
+                left: 1,
+                right: 2,
+            },
+            Node64::Leaf { value: 0.0 },
+            Node64::Leaf { value: 1.0 },
+        ]],
+    );
+    let mut caps = limits();
+    caps.max_total_nodes = 1;
+    assert_eq!(
+        GradientBoosting64::import_from(&small, caps).unwrap_err(),
+        GradientBoostingError::ArtifactCount {
+            field: "node_count",
+            value: 3,
+            limit: 1,
+        }
+    );
+}
+
+#[test]
+fn gb_artifact_import_encoded_cap() {
+    let bytes = fit64(2).export_to().unwrap();
+    let mut caps = limits();
+    caps.max_encoded_bytes = bytes.len() - 1;
+    assert_eq!(
+        GradientBoosting64::import_from(&bytes, caps).unwrap_err(),
+        GradientBoostingError::EncodedCapExceeded {
+            bytes: bytes.len(),
+            limit: bytes.len() - 1,
+        }
+    );
+}
+
+#[test]
+fn gb_artifact_import_retained_cap() {
+    let bytes = fit64(2).export_to().unwrap();
+    let retained = GradientBoosting64::import_from(&bytes, limits())
+        .unwrap()
+        .retained_bytes();
+    let mut caps = limits();
+    caps.max_retained_bytes = retained - 1;
+    assert!(matches!(
+        GradientBoosting64::import_from(&bytes, caps).unwrap_err(),
+        GradientBoostingError::RetainedCapExceeded { limit, .. } if limit == retained - 1
+    ));
+}
+
+#[test]
+fn gb_artifact_import_decoder_scratch_cap() {
+    let bytes = fit64(2).export_to().unwrap();
+    let mut caps = limits();
+    caps.max_decoder_scratch_bytes = 1;
+    assert!(matches!(
+        GradientBoosting64::import_from(&bytes, caps).unwrap_err(),
+        GradientBoostingError::DecoderScratchExceeded { limit: 1, .. }
+    ));
+}
+
+#[test]
+fn gb_artifact_decoder_scratch_hard_cap() {
+    let caps = GradientBoostingArtifactLimits {
+        max_decoder_scratch_bytes: MAX_DECODER_SCRATCH_BYTES + 1,
+        ..limits()
+    };
+    assert_eq!(
+        caps.validate().unwrap_err(),
+        GradientBoostingError::InvalidSpec {
+            field: "limits.max_decoder_scratch_bytes",
         }
     );
 }

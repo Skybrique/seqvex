@@ -13,6 +13,17 @@ fn workspace_budget_matches_independently_enumerated_total() {
     let base = fit(&x, &y, &[0, 1, 2], &FitConfig::default()).expect("fit");
     let requested = base.diagnostics().requested_workspace_bytes;
 
+    // Learned-prediction witness for the same legacy `fit` route: y = 2x + 1
+    // predicts 6 at x = 2.5.
+    let prediction = base
+        .predictor()
+        .predict(&features(&[&[2.5]])[0])
+        .expect("learned prediction");
+    assert!(
+        (prediction - 6.0).abs() < 1.0e-4,
+        "learned prediction {prediction}"
+    );
+
     // Independently enumerate every owned backing buffer for the fixture's
     // actual dimensions (N=3, d=1, p=2, intercept on). The faer block size and
     // combined scratch requirement come from the pinned public APIs, not from

@@ -867,13 +867,17 @@ fn unit_cap_precedes_malformed_range_for_the_bagger() {
 }
 
 #[test]
-fn tree_c_strict_rejection_is_nested_and_preserves_the_active_bag() {
-    use seqvex::preprocessing::sampling::SequentialLimits;
-
+fn tree_c_strict_raised_budget_succeeds_and_zero_sample_keeps_the_active_bag() {
     let features = vec![Vector::from_slice(&[0.0]), Vector::from_slice(&[1.0])];
     let targets = vec![0.0, 1.0];
     let sample_units = units(features.len());
-    let config = TreeFitConfig::default();
+    let config = TreeFitConfig {
+        min_samples_leaf: 1,
+        max_depth: 1,
+        max_leaves: 2,
+        max_workspace_bytes: 64 << 20,
+        max_split_evaluations: u64::MAX,
+    };
 
     let active = DecisionTreeBag::fit_f32(
         &features,
@@ -885,22 +889,31 @@ fn tree_c_strict_rejection_is_nested_and_preserves_the_active_bag() {
     .unwrap();
     let prediction = active.predict(&features[1]).unwrap();
 
+    // The former 1,000,001-row rejection is now a raised-budget success.
     let over =
         BaggingSpec::new(1, SamplingMode::Default, 1_000_001, 7, 0).with_limits(BaggingLimits {
             max_expanded_rows_per_member: 1_000_001,
             ..BaggingLimits::default()
         });
-    match DecisionTreeBag::fit_f32(&features, &targets, &sample_units, &over, &config) {
-        Err(DecisionTreeBagError::Bagging(BaggingError::Sampling(
-            SamplingError::ExpandedRowsExceeded { computed, limit },
-        ))) => {
-            assert_eq!(computed, 1_000_001);
-            assert_eq!(limit, SequentialLimits::default().max_expanded_rows as u128);
-        }
-        other => panic!("unexpected strict delegation result: {other:?}"),
-    }
+    let raised = DecisionTreeBag::fit_f32(&features, &targets, &sample_units, &over, &config)
+        .expect("1,000,001 rows fit under the raised per-member budget");
+    assert!(
+        raised
+            .predict(&features[1])
+            .expect("raised predict")
+            .is_finite()
+    );
 
+    // A zero-sample nested failure fits no member and preserves the active bag.
+    let zero = BaggingSpec::new(1, SamplingMode::Default, 0, 7, 0);
+    match DecisionTreeBag::fit_f32(&features, &targets, &sample_units, &zero, &config) {
+        Err(DecisionTreeBagError::Bagging(BaggingError::Sampling(
+            SamplingError::ZeroSampleSize,
+        ))) => {}
+        other => panic!("unexpected zero-sample result: {other:?}"),
+    }
     assert_eq!(active.predict(&features[1]).unwrap(), prediction);
+    assert_eq!(active.members().len(), 1);
 }
 
 #[test]
@@ -1087,4 +1100,31 @@ fn public_error_sources_expose_typed_causes() {
             .downcast_ref::<RegressionError>()
             .is_some()
     );
+}
+
+#[test]
+fn bagging_max_members_above_old_ceiling() {
+    // M2: the member ceiling is `u32::MAX`; 1025 validates and a one-member fit accepts.
+    let limits = BaggingLimits {
+        max_members: 1025,
+        ..BaggingLimits::default()
+    };
+    limits
+        .validate()
+        .expect("1025 is within the widened ceiling");
+
+    let features = vec![Vector::from_slice(&[0.0]), Vector::from_slice(&[1.0])];
+    let targets = vec![0.0f32, 1.0];
+    let sample_units = units(2);
+    let config = TreeFitConfig {
+        min_samples_leaf: 1,
+        max_depth: 1,
+        max_leaves: 2,
+        max_workspace_bytes: 64 << 20,
+        max_split_evaluations: u64::MAX,
+    };
+    let spec = disable(1).with_limits(limits);
+    let bag = DecisionTreeBag::fit_f32(&features, &targets, &sample_units, &spec, &config)
+        .expect("one-member fit under widened member ceiling");
+    assert_eq!(bag.members().len(), 1);
 }

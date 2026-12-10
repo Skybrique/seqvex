@@ -289,7 +289,7 @@ fn preflight(
     })
 }
 
-fn validate_limits(limits: &SequentialLimits) -> Result<(), SamplingError> {
+pub(super) fn validate_limits(limits: &SequentialLimits) -> Result<(), SamplingError> {
     check_limit("max_units", limits.max_units as u128, MAX_UNITS_CEILING)?;
     check_limit(
         "max_support_spans",
@@ -313,8 +313,14 @@ fn validate_limits(limits: &SequentialLimits) -> Result<(), SamplingError> {
     )
 }
 
-fn check_limit(field: &'static str, value: u128, max: u128) -> Result<(), SamplingError> {
-    if value == 0 || value > max {
+pub(super) fn check_limit(
+    field: &'static str,
+    value: u128,
+    max: u128,
+) -> Result<(), SamplingError> {
+    // Caller budgets may exceed the former fixed validation ceiling; only a
+    // zero budget is rejected. `max` is retained for the zero-limit report.
+    if value == 0 {
         return Err(SamplingError::InvalidLimits {
             field,
             value,
@@ -325,14 +331,14 @@ fn check_limit(field: &'static str, value: u128, max: u128) -> Result<(), Sampli
     Ok(())
 }
 
-fn admit_mode(mode: SamplingMode) -> Result<(), SamplingError> {
+pub(super) fn admit_mode(mode: SamplingMode) -> Result<(), SamplingError> {
     match mode {
         SamplingMode::Default | SamplingMode::Method(SampleMethod::SequentialBootstrap) => Ok(()),
         other => Err(SamplingError::UnsupportedMode { mode: other }),
     }
 }
 
-fn validate_shape_and_support(units: &[SampleUnit]) -> Result<(), SamplingError> {
+pub(super) fn validate_shape_and_support(units: &[SampleUnit]) -> Result<(), SamplingError> {
     // Empty/reversed rows across the whole input.
     for (unit_index, unit) in units.iter().enumerate() {
         if unit.rows.is_empty() {
@@ -430,7 +436,7 @@ fn validate_shape_and_support(units: &[SampleUnit]) -> Result<(), SamplingError>
     Ok(())
 }
 
-fn checked_support_span_count(units: &[SampleUnit]) -> Result<u128, SamplingError> {
+pub(super) fn checked_support_span_count(units: &[SampleUnit]) -> Result<u128, SamplingError> {
     let mut total = 0_u128;
     for unit in units {
         total = total.checked_add(unit.outcomes.len() as u128).ok_or(
@@ -442,7 +448,10 @@ fn checked_support_span_count(units: &[SampleUnit]) -> Result<u128, SamplingErro
     Ok(total)
 }
 
-fn checked_scratch_bytes(span_count: u128, unit_count: u128) -> Result<u128, SamplingError> {
+pub(super) fn checked_scratch_bytes(
+    span_count: u128,
+    unit_count: u128,
+) -> Result<u128, SamplingError> {
     let spans = span_count.checked_mul(ENDPOINT_SCRATCH_PER_SPAN).ok_or(
         SamplingError::ArithmeticOverflow {
             bound: "endpoint_scratch_bytes",
@@ -461,7 +470,10 @@ fn checked_scratch_bytes(span_count: u128, unit_count: u128) -> Result<u128, Sam
         })
 }
 
-fn checked_expanded_rows(units: &[SampleUnit], sample_size: u128) -> Result<u128, SamplingError> {
+pub(super) fn checked_expanded_rows(
+    units: &[SampleUnit],
+    sample_size: u128,
+) -> Result<u128, SamplingError> {
     let mut max_unit_rows = 0_u128;
     for unit in units {
         let mut rows = 0_u128;
@@ -477,7 +489,10 @@ fn checked_expanded_rows(units: &[SampleUnit], sample_size: u128) -> Result<u128
     checked_expanded_product(sample_size, max_unit_rows)
 }
 
-fn checked_expanded_product(sample_size: u128, max_unit_rows: u128) -> Result<u128, SamplingError> {
+pub(super) fn checked_expanded_product(
+    sample_size: u128,
+    max_unit_rows: u128,
+) -> Result<u128, SamplingError> {
     sample_size
         .checked_mul(max_unit_rows)
         .ok_or(SamplingError::ArithmeticOverflow {
@@ -491,7 +506,7 @@ fn checked_expanded_product(sample_size: u128, max_unit_rows: u128) -> Result<u1
 /// `checked_expanded_rows` bound (`n * max_i row_count_i`), which is already
 /// validated against `usize::MAX`; the result therefore fits `usize` on both
 /// 32- and 64-bit targets.
-fn realized_row_count(counts: &[usize], units: &[SampleUnit]) -> usize {
+pub(super) fn realized_row_count(counts: &[usize], units: &[SampleUnit]) -> usize {
     let mut total = 0_u128;
     for (&count, unit) in counts.iter().zip(units) {
         if count == 0 {
@@ -507,7 +522,7 @@ fn realized_row_count(counts: &[usize], units: &[SampleUnit]) -> usize {
     usize::try_from(total).expect("realized rows fit the checked preflight bound")
 }
 
-fn checked_endpoint_count(span_count: u128) -> Result<u128, SamplingError> {
+pub(super) fn checked_endpoint_count(span_count: u128) -> Result<u128, SamplingError> {
     span_count
         .checked_mul(2)
         .ok_or(SamplingError::ArithmeticOverflow {
@@ -515,7 +530,7 @@ fn checked_endpoint_count(span_count: u128) -> Result<u128, SamplingError> {
         })
 }
 
-fn checked_work(
+pub(super) fn checked_work(
     sample_size: u128,
     unit_count: u128,
     endpoint_count: u128,
@@ -528,7 +543,7 @@ fn checked_work(
         })
 }
 
-fn checked_element_count(elements: u128) -> Result<usize, SamplingError> {
+pub(super) fn checked_element_count(elements: u128) -> Result<usize, SamplingError> {
     if elements > usize::MAX as u128 {
         return Err(SamplingError::SampleLengthOverflow {
             computed: elements,
@@ -538,7 +553,10 @@ fn checked_element_count(elements: u128) -> Result<usize, SamplingError> {
     Ok(elements as usize)
 }
 
-fn checked_array_bytes(elements: u128, element_size: usize) -> Result<(), SamplingError> {
+pub(super) fn checked_array_bytes(
+    elements: u128,
+    element_size: usize,
+) -> Result<(), SamplingError> {
     let bytes =
         elements
             .checked_mul(element_size as u128)
@@ -554,7 +572,10 @@ fn checked_array_bytes(elements: u128, element_size: usize) -> Result<(), Sampli
     Ok(())
 }
 
-fn check_hard_capacity(buffers: &[(u128, usize)], work: u128) -> Result<(), SamplingError> {
+pub(super) fn check_hard_capacity(
+    buffers: &[(u128, usize)],
+    work: u128,
+) -> Result<(), SamplingError> {
     for (elements, _) in buffers {
         checked_element_count(*elements)?;
     }
@@ -742,11 +763,11 @@ fn compute_weights(units: &[SampleUnit], plan: &mut Plan) {
     }
 }
 
-fn concurrency_denominator(concurrency: f32) -> f32 {
+pub(super) fn concurrency_denominator(concurrency: f32) -> f32 {
     1.0_f32 + concurrency
 }
 
-fn compute_tickets(
+pub(super) fn compute_tickets(
     weights: &[f32],
     draw_index: usize,
     tickets: &mut [u64],
@@ -775,7 +796,7 @@ fn compute_tickets(
     Ok(total)
 }
 
-fn ticket_for_weight(weight: f32, maximum: f32) -> Option<u64> {
+pub(super) fn ticket_for_weight(weight: f32, maximum: f32) -> Option<u64> {
     let (weight_mantissa, weight_exponent) = decode_positive_f32(weight)?;
     let (maximum_mantissa, maximum_exponent) = decode_positive_f32(maximum)?;
     let shift = 32_i32 + weight_exponent - maximum_exponent;
@@ -804,7 +825,7 @@ fn ticket_for_weight(weight: f32, maximum: f32) -> Option<u64> {
     Some(ticket as u64)
 }
 
-fn decode_positive_f32(value: f32) -> Option<(u32, i32)> {
+pub(super) fn decode_positive_f32(value: f32) -> Option<(u32, i32)> {
     if !value.is_finite() || value <= 0.0 {
         return None;
     }
@@ -818,7 +839,7 @@ fn decode_positive_f32(value: f32) -> Option<(u32, i32)> {
     }
 }
 
-fn select_unit(tickets: &[u64], bounded_draw: u64) -> Option<usize> {
+pub(super) fn select_unit(tickets: &[u64], bounded_draw: u64) -> Option<usize> {
     let mut cumulative = 0_u64;
     for (unit, &ticket) in tickets.iter().enumerate() {
         cumulative = cumulative.checked_add(ticket)?;
@@ -1029,14 +1050,9 @@ mod tests {
                 "max_work_cells" => limits.max_work_cells = ceiling as u64 + 1,
                 _ => unreachable!(),
             }
-            assert_eq!(
-                validate_limits(&limits),
-                Err(SamplingError::InvalidLimits {
-                    field,
-                    value: ceiling + 1,
-                    min: 1,
-                    max: ceiling,
-                })
+            assert!(
+                validate_limits(&limits).is_ok(),
+                "caller budget above the former ceiling must be admitted for {field}"
             );
         }
 
@@ -2240,5 +2256,25 @@ mod tests {
         assert_eq!(tickets[17], 4096);
         assert_eq!(tickets[1], Q);
         assert_eq!(total, 17 * Q + 2 * 4096);
+    }
+
+    #[test]
+    fn sampler_one16_sixteen1_c2_29() {
+        // Forced compact f32 absorption diagnostic: 1.0 + 2^29 == 2^29.
+        let concurrency = 2f32.powi(29);
+        let denominator = concurrency_denominator(concurrency);
+        assert_eq!(denominator, concurrency, "the +1 is absorbed at c=2^29");
+
+        // Unit A: one length-16 segment. Unit B: sixteen length-1 segments.
+        let weight_a = 16.0_f32 / denominator;
+        let weight_b: f32 = (0..16).map(|_| 1.0_f32 / denominator).sum();
+        assert_eq!(
+            weight_a.to_bits(),
+            weight_b.to_bits(),
+            "equal stored weights"
+        );
+        let maximum = weight_a.max(weight_b);
+        assert_eq!(ticket_for_weight(weight_a, maximum), Some(Q));
+        assert_eq!(ticket_for_weight(weight_b, maximum), Some(Q));
     }
 }

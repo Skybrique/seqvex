@@ -24,8 +24,9 @@ use super::error::{
 };
 use super::fit::{GradientBoosting, GradientBoosting64, retained_bytes_for};
 use super::spec::{
-    DEFAULT_RETAINED_BYTES, DEFAULT_TOTAL_NODES, DEFAULT_WORKSPACE_BYTES, MAX_DEPTH, MAX_FEATURES,
-    MAX_PREDICTIONS, MAX_RETAINED_BYTES, MAX_ROUNDS, MAX_TOTAL_NODES, MAX_WORKSPACE_BYTES,
+    DEFAULT_RETAINED_BYTES, DEFAULT_TOTAL_NODES, DEFAULT_WORKSPACE_BYTES,
+    MAX_DECODER_SCRATCH_BYTES, MAX_DEPTH, MAX_FEATURES, MAX_PREDICTIONS, MAX_RETAINED_BYTES,
+    MAX_ROUNDS, MAX_TOTAL_NODES,
 };
 use super::validate::{ArtifactNodeView, validate_preorder};
 
@@ -80,7 +81,7 @@ impl GradientBoostingArtifactLimits {
             });
         }
         if self.max_decoder_scratch_bytes == 0
-            || self.max_decoder_scratch_bytes > MAX_WORKSPACE_BYTES
+            || self.max_decoder_scratch_bytes > MAX_DECODER_SCRATCH_BYTES
         {
             return Err(GradientBoostingError::InvalidSpec {
                 field: "limits.max_decoder_scratch_bytes",
@@ -926,6 +927,36 @@ mod tests {
     }
 
     #[test]
+    fn gb_artifact_above_hard_node_cap_seam() {
+        // Bounded synthetic header: one round whose declared node_count exceeds
+        // the hard ceiling, with no payload. The reader rejects before decoding.
+        let over = MAX_TOTAL_NODES as u32 + 1;
+        let mut body = Vec::new();
+        body.extend_from_slice(&SXGB_MAGIC);
+        body.extend_from_slice(&SXGB_VERSION.to_le_bytes());
+        body.push(0);
+        body.push(0);
+        body.extend_from_slice(&1u32.to_le_bytes()); // feature_dimension
+        body.extend_from_slice(&1u32.to_le_bytes()); // rounds
+        body.extend_from_slice(&16u32.to_le_bytes()); // max_predictions
+        body.extend_from_slice(&0f64.to_le_bytes()); // initial score
+        body.extend_from_slice(&over.to_le_bytes()); // node_count (no nodes follow)
+        append_id(&mut body);
+        let caps = GradientBoostingArtifactLimits {
+            max_total_nodes: MAX_TOTAL_NODES,
+            ..ample_limits()
+        };
+        assert_eq!(
+            GradientBoosting64::import_from(&body, caps).unwrap_err(),
+            GradientBoostingError::ArtifactCount {
+                field: "node_count",
+                value: over as usize,
+                limit: MAX_TOTAL_NODES,
+            }
+        );
+    }
+
+    #[test]
     fn reservation_failure_is_allocation_failed_and_preserves_active_model() {
         let bytes = valid_artifact();
         let active = GradientBoosting64::import_from(&bytes, ample_limits()).unwrap();
@@ -950,5 +981,47 @@ mod tests {
             .map(|row| active.predict(row).unwrap().to_bits())
             .collect();
         assert_eq!(before, after);
+    }
+
+    #[test]
+    fn artifact_limits_reject_zero_and_above_hard_caps() {
+        // Start from valid limits and change one field at a time. `max_total_nodes`
+        // and `max_retained_bytes` each reject 0 and `MAX_* + 1`, with the matching
+        // `InvalidSpec` field in all four cases.
+        let mut zero_nodes = ample_limits();
+        zero_nodes.max_total_nodes = 0;
+        assert_eq!(
+            zero_nodes.validate().unwrap_err(),
+            GradientBoostingError::InvalidSpec {
+                field: "limits.max_total_nodes",
+            }
+        );
+
+        let mut over_nodes = ample_limits();
+        over_nodes.max_total_nodes = MAX_TOTAL_NODES + 1;
+        assert_eq!(
+            over_nodes.validate().unwrap_err(),
+            GradientBoostingError::InvalidSpec {
+                field: "limits.max_total_nodes",
+            }
+        );
+
+        let mut zero_retained = ample_limits();
+        zero_retained.max_retained_bytes = 0;
+        assert_eq!(
+            zero_retained.validate().unwrap_err(),
+            GradientBoostingError::InvalidSpec {
+                field: "limits.max_retained_bytes",
+            }
+        );
+
+        let mut over_retained = ample_limits();
+        over_retained.max_retained_bytes = MAX_RETAINED_BYTES + 1;
+        assert_eq!(
+            over_retained.validate().unwrap_err(),
+            GradientBoostingError::InvalidSpec {
+                field: "limits.max_retained_bytes",
+            }
+        );
     }
 }

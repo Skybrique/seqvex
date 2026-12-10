@@ -4,12 +4,12 @@ use super::build::{self, Profile};
 use super::error::GradientBoostingError;
 use super::memory;
 use super::row::FeatureRow;
-use super::spec::{GradientBoostingSpec, MAX_FEATURES, MAX_ROWS};
+use super::spec::{GradientBoostingSpec, MAX_FEATURES};
 
 #[derive(Debug, Clone, Copy)]
 struct DuplicateEntry {
-    row: u32,
-    position: u32,
+    row: usize,
+    position: usize,
 }
 
 pub(crate) struct Admitted {
@@ -17,18 +17,6 @@ pub(crate) struct Admitted {
     pub(crate) slots: Vec<usize>,
     pub(crate) actual_admission_sort: u64,
     pub(crate) scheduled_admission_sort: u64,
-}
-
-fn encode_row(value: usize) -> Result<u32, GradientBoostingError> {
-    u32::try_from(value).map_err(|_| GradientBoostingError::NumericOverflow {
-        phase: "eligible index encoding",
-    })
-}
-
-fn encode_position(value: usize) -> Result<u32, GradientBoostingError> {
-    u32::try_from(value).map_err(|_| GradientBoostingError::NumericOverflow {
-        phase: "eligible position encoding",
-    })
 }
 
 fn entry_less(left: DuplicateEntry, right: DuplicateEntry) -> bool {
@@ -93,10 +81,10 @@ pub(crate) fn admit<P: Profile, R: FeatureRow<P>>(
     }
 
     let rows = eligible_rows.len();
-    if rows > MAX_ROWS || rows > spec.limits.max_rows {
+    if rows > spec.limits.max_rows {
         return Err(GradientBoostingError::RowCapExceeded {
             rows,
-            limit: spec.limits.max_rows.min(MAX_ROWS),
+            limit: spec.limits.max_rows,
         });
     }
 
@@ -166,10 +154,7 @@ pub(crate) fn admit<P: Profile, R: FeatureRow<P>>(
         .try_reserve_exact(rows)
         .map_err(|_| GradientBoostingError::AllocationFailed)?;
     for (position, &row) in eligible_rows.iter().enumerate() {
-        entries.push(DuplicateEntry {
-            row: encode_row(row)?,
-            position: encode_position(position)?,
-        });
+        entries.push(DuplicateEntry { row, position });
     }
     let actual_admission_sort = heapsort(&mut entries);
     let scheduled_admission_sort =
@@ -184,13 +169,13 @@ pub(crate) fn admit<P: Profile, R: FeatureRow<P>>(
         if let Some(prior) = previous {
             if prior.row == entry.row {
                 return Err(GradientBoostingError::DuplicateEligibleRow {
-                    row: prior.row as usize,
-                    first_position: prior.position as usize,
-                    duplicate_position: entry.position as usize,
+                    row: prior.row,
+                    first_position: prior.position,
+                    duplicate_position: entry.position,
                 });
             }
         }
-        slots.push(entry.row as usize);
+        slots.push(entry.row);
         previous = Some(entry);
     }
 
@@ -294,19 +279,21 @@ mod tests {
     }
 
     #[test]
-    fn checked_index_encoding_never_wraps_a_wide_row() {
-        assert!(matches!(
-            encode_row(1usize << 32),
-            Err(GradientBoostingError::NumericOverflow {
-                phase: "eligible index encoding"
-            })
-        ));
-        assert!(matches!(
-            encode_position(1usize << 32),
-            Err(GradientBoostingError::NumericOverflow {
-                phase: "eligible position encoding"
-            })
-        ));
+    fn duplicate_entry_ordering_is_preserved_for_wide_rows() {
+        let a = DuplicateEntry {
+            row: 1usize << 32,
+            position: 1,
+        };
+        let b = DuplicateEntry {
+            row: 1usize << 32,
+            position: 2,
+        };
+        assert!(entry_less(a, b));
+        assert!(!entry_less(b, a));
+        assert_eq!(
+            std::mem::size_of::<DuplicateEntry>(),
+            2 * std::mem::size_of::<usize>()
+        );
     }
 
     #[test]

@@ -16,9 +16,8 @@ use super::super::support;
 use super::error::ExtraTreesFitError;
 use super::exact::{self, ProfileParams};
 use super::{
-    DEFAULT_LOGICAL_DRAWS, DEFAULT_RAW_ATTEMPTS, DEFAULT_RETAINED_BYTES, DEFAULT_WORK_LIMIT,
-    ExtraTreesSpec, MAX_DEPTH, MAX_FEATURES, MAX_FOREST_NODES, MAX_MEMBERS, MAX_NODES_PER_MEMBER,
-    MAX_ROWS,
+    DEFAULT_MAX_ROWS, ExtraTreesSpec, MAX_DEPTH, MAX_FEATURES, MAX_FOREST_NODES, MAX_MEMBERS,
+    MAX_NODES_PER_MEMBER,
 };
 use crate::foundation::numerical::random::{CappedDrawError, RandomGenerator};
 use crate::foundation::numerical::{Vector, Vector64};
@@ -107,6 +106,17 @@ pub(super) trait Profile:
     fn make_split(feature: usize, threshold: Self, left: usize, right: usize) -> Self::Node;
     fn make_leaf(value: Self) -> Self::Node;
     fn finish_tree(dimension: usize, nodes: Vec<Self::Node>) -> Self::Tree;
+    type WideScratch;
+    fn new_wide_scratch() -> Self::WideScratch;
+    fn wide_reset(scratch: &mut Self::WideScratch);
+    fn wide_add_left(scratch: &mut Self::WideScratch, value: Self);
+    fn wide_add_right(scratch: &mut Self::WideScratch, value: Self);
+    fn wide_score(
+        scratch: &mut Self::WideScratch,
+        n_left: usize,
+        n_right: usize,
+    ) -> exact::ScoreOutcome;
+    const WIDE_SCORE_CHARGE: u64;
 }
 
 impl Profile for f32 {
@@ -117,6 +127,7 @@ impl Profile for f32 {
         e: 149,
         precision: 24,
         frac_bits: 23,
+        bits: 32,
     };
     const TARGET_LIMIT_LOG2: i32 = 40;
 
@@ -199,6 +210,27 @@ impl Profile for f32 {
     fn finish_tree(dimension: usize, nodes: Vec<Self::Node>) -> Self::Tree {
         DecisionTree::from_validated_parts(dimension, nodes)
     }
+    type WideScratch = exact::Scratch32Wide;
+    fn new_wide_scratch() -> Self::WideScratch {
+        exact::Scratch32Wide::new()
+    }
+    fn wide_reset(scratch: &mut Self::WideScratch) {
+        scratch.reset();
+    }
+    fn wide_add_left(scratch: &mut Self::WideScratch, value: Self) {
+        exact::add_left32(scratch, value);
+    }
+    fn wide_add_right(scratch: &mut Self::WideScratch, value: Self) {
+        exact::add_right32(scratch, value);
+    }
+    fn wide_score(
+        scratch: &mut Self::WideScratch,
+        n_left: usize,
+        n_right: usize,
+    ) -> exact::ScoreOutcome {
+        exact::score_wide32(scratch, n_left, n_right)
+    }
+    const WIDE_SCORE_CHARGE: u64 = 495;
 }
 
 impl Profile for f64 {
@@ -209,6 +241,7 @@ impl Profile for f64 {
         e: 1074,
         precision: 53,
         frac_bits: 52,
+        bits: 64,
     };
     const TARGET_LIMIT_LOG2: i32 = 400;
 
@@ -291,6 +324,27 @@ impl Profile for f64 {
     fn finish_tree(dimension: usize, nodes: Vec<Self::Node>) -> Self::Tree {
         DecisionTree64::from_validated_parts(dimension, nodes)
     }
+    type WideScratch = exact::Scratch64Wide;
+    fn new_wide_scratch() -> Self::WideScratch {
+        exact::Scratch64Wide::new()
+    }
+    fn wide_reset(scratch: &mut Self::WideScratch) {
+        scratch.reset();
+    }
+    fn wide_add_left(scratch: &mut Self::WideScratch, value: Self) {
+        exact::add_left64(scratch, value);
+    }
+    fn wide_add_right(scratch: &mut Self::WideScratch, value: Self) {
+        exact::add_right64(scratch, value);
+    }
+    fn wide_score(
+        scratch: &mut Self::WideScratch,
+        n_left: usize,
+        n_right: usize,
+    ) -> exact::ScoreOutcome {
+        exact::score_wide64(scratch, n_left, n_right)
+    }
+    const WIDE_SCORE_CHARGE: u64 = 4_786;
 }
 
 #[derive(Clone, Copy)]
@@ -450,6 +504,10 @@ fn push_fallible<T>(vector: &mut Vec<T>, value: T) -> Result<(), ExtraTreesFitEr
 }
 
 fn zeroed_vec<T: Clone>(length: usize, value: T) -> Result<Vec<T>, ExtraTreesFitError> {
+    #[cfg(test)]
+    if FAIL_NEXT_ALLOC.with(|flag| flag.replace(false)) {
+        return Err(ExtraTreesFitError::AllocationFailed);
+    }
     let mut vector = Vec::new();
     vector
         .try_reserve_exact(length)
@@ -554,13 +612,8 @@ fn validate_input<P: Profile, R: FeatureRow<P>>(
         }
     }
 
-    // The hard ceilings are not caller-raisable. Actual dimensions are checked
-    // against the effective limit after the caller limit itself is admitted.
-    if spec.limits.max_rows > MAX_ROWS {
-        return Err(ExtraTreesFitError::InvalidConfig {
-            field: "limits.max_rows",
-        });
-    }
+    // Row count is a caller budget (H7 dispatches by total rows); the feature
+    // and structural ceilings below remain hard.
     if spec.limits.max_features > MAX_FEATURES {
         return Err(ExtraTreesFitError::InvalidConfig {
             field: "limits.max_features",
@@ -586,33 +639,10 @@ fn validate_input<P: Profile, R: FeatureRow<P>>(
             field: "limits.max_forest_nodes",
         });
     }
-    if spec.limits.max_work > DEFAULT_WORK_LIMIT {
-        return Err(ExtraTreesFitError::InvalidConfig {
-            field: "limits.max_work",
-        });
-    }
-    if spec.limits.max_logical_draws > DEFAULT_LOGICAL_DRAWS {
-        return Err(ExtraTreesFitError::InvalidConfig {
-            field: "limits.max_logical_draws",
-        });
-    }
-    if spec.limits.max_raw_attempts > DEFAULT_RAW_ATTEMPTS {
-        return Err(ExtraTreesFitError::InvalidConfig {
-            field: "limits.max_raw_attempts",
-        });
-    }
-    if spec.limits.max_retained_bytes > DEFAULT_RETAINED_BYTES {
-        return Err(ExtraTreesFitError::InvalidConfig {
-            field: "limits.max_retained_bytes",
-        });
-    }
+    // Work, logical-draw, raw-attempt, and retained-byte limits are caller
+    // budgets, not above-default configuration rejections; each is enforced at
+    // its own runtime phase (see DRAW/charge/retention checks below).
 
-    if features.len() > MAX_ROWS {
-        return Err(ExtraTreesFitError::RowLimitExceeded {
-            rows: features.len(),
-            limit: MAX_ROWS,
-        });
-    }
     if dimension > MAX_FEATURES {
         return Err(ExtraTreesFitError::FeatureLimitExceeded {
             features: dimension,
@@ -674,6 +704,90 @@ pub(super) fn train_scripted<P: Profile, R: FeatureRow<P>>(
     train_with_script(features, targets, spec, Some(script))
 }
 
+trait ExactScorer<P: Profile> {
+    type Scratch;
+    fn new_scratch() -> Self::Scratch;
+    fn reset(scratch: &mut Self::Scratch);
+    fn add_left(scratch: &mut Self::Scratch, value: P);
+    fn add_right(scratch: &mut Self::Scratch, value: P);
+    fn score(scratch: &mut Self::Scratch, n_left: usize, n_right: usize) -> exact::ScoreOutcome;
+    fn score_charge(w_k: u32) -> u64;
+}
+
+struct Legacy<P: Profile>(std::marker::PhantomData<P>);
+impl<P: Profile> ExactScorer<P> for Legacy<P> {
+    type Scratch = P::Scratch;
+    fn new_scratch() -> Self::Scratch {
+        P::new_scratch()
+    }
+    fn reset(scratch: &mut Self::Scratch) {
+        P::exact_reset(scratch);
+    }
+    fn add_left(scratch: &mut Self::Scratch, value: P) {
+        P::exact_add_left(scratch, value);
+    }
+    fn add_right(scratch: &mut Self::Scratch, value: P) {
+        P::exact_add_right(scratch, value);
+    }
+    fn score(scratch: &mut Self::Scratch, n_left: usize, n_right: usize) -> exact::ScoreOutcome {
+        match P::exact_score(scratch, n_left, n_right) {
+            Some(bits) => exact::ScoreOutcome::Value(bits),
+            None => exact::ScoreOutcome::Omit,
+        }
+    }
+    fn score_charge(w_k: u32) -> u64 {
+        score_charge(w_k)
+    }
+}
+
+struct Wide<P: Profile>(std::marker::PhantomData<P>);
+impl<P: Profile> ExactScorer<P> for Wide<P> {
+    type Scratch = P::WideScratch;
+    fn new_scratch() -> Self::Scratch {
+        P::new_wide_scratch()
+    }
+    fn reset(scratch: &mut Self::Scratch) {
+        P::wide_reset(scratch);
+    }
+    fn add_left(scratch: &mut Self::Scratch, value: P) {
+        P::wide_add_left(scratch, value);
+    }
+    fn add_right(scratch: &mut Self::Scratch, value: P) {
+        P::wide_add_right(scratch, value);
+    }
+    fn score(scratch: &mut Self::Scratch, n_left: usize, n_right: usize) -> exact::ScoreOutcome {
+        P::wide_score(scratch, n_left, n_right)
+    }
+    fn score_charge(_w_k: u32) -> u64 {
+        P::WIDE_SCORE_CHARGE
+    }
+}
+
+// Test-only observation of the scorer-selection point. Thread-local so
+// concurrently running tests cannot cross-contaminate the count. Production
+// builds never compile this.
+#[cfg(test)]
+thread_local! {
+    static SELECTOR_OBSERVATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn reset_selector_observations() {
+    SELECTOR_OBSERVATIONS.with(|count| count.set(0));
+}
+
+#[cfg(test)]
+fn selector_observations() -> usize {
+    SELECTOR_OBSERVATIONS.with(std::cell::Cell::get)
+}
+
+// Test-only per-call allocation fault injection for the buffer reservations that
+// precede the admission charge and the value/envelope scan.
+#[cfg(test)]
+thread_local! {
+    static FAIL_NEXT_ALLOC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 fn train_with_script<P: Profile, R: FeatureRow<P>>(
     features: &[R],
     targets: &[P],
@@ -681,6 +795,22 @@ fn train_with_script<P: Profile, R: FeatureRow<P>>(
     script: Option<&mut VecDeque<u64>>,
 ) -> Result<TrainOutput<P::Tree>, ExtraTreesFitError> {
     let dimension = validate_input::<P, R>(features, targets, spec)?;
+    #[cfg(test)]
+    SELECTOR_OBSERVATIONS.with(|count| count.set(count.get() + 1));
+    if features.len() <= DEFAULT_MAX_ROWS {
+        train_validated::<P, R, Legacy<P>>(features, targets, spec, script, dimension)
+    } else {
+        train_validated::<P, R, Wide<P>>(features, targets, spec, script, dimension)
+    }
+}
+
+fn train_validated<P: Profile, R: FeatureRow<P>, S: ExactScorer<P>>(
+    features: &[R],
+    targets: &[P],
+    spec: &ExtraTreesSpec,
+    script: Option<&mut VecDeque<u64>>,
+    dimension: usize,
+) -> Result<TrainOutput<P::Tree>, ExtraTreesFitError> {
     let row_count = features.len();
     let mut report = FitReport {
         charged_work: 0,
@@ -711,7 +841,7 @@ fn train_with_script<P: Profile, R: FeatureRow<P>>(
         .try_reserve_exact(spec.features_per_split.min(dimension))
         .map_err(|_| ExtraTreesFitError::AllocationFailed)?;
     let mut total_nodes = 0usize;
-    let mut exact_scratch = P::new_scratch();
+    let mut exact_scratch = S::new_scratch();
 
     // One charged value/envelope admission pass per fit, before any member
     // draws or tree work. The root label magnitude is reused by every member's
@@ -869,7 +999,7 @@ fn train_with_script<P: Profile, R: FeatureRow<P>>(
                 selected.push(pool[index]);
             }
 
-            let candidate_score_charge = score_charge(w_k);
+            let candidate_score_charge = S::score_charge(w_k);
             let scan_charge = (count as u64) * (1 + 4 * u64::from(w_k));
             let mut best: Option<(u64, usize, P)> = None;
             for &feature in &selected {
@@ -878,15 +1008,15 @@ fn train_with_script<P: Profile, R: FeatureRow<P>>(
 
                 charge(&mut report, scan_charge, member, task.path)?;
                 report.row_visits += count as u64;
-                P::exact_reset(&mut exact_scratch);
+                S::reset(&mut exact_scratch);
                 let mut left_count = 0usize;
                 for &row in node_rows {
                     let label = targets[row];
                     if features[row].feature(feature) <= threshold {
                         left_count += 1;
-                        P::exact_add_left(&mut exact_scratch, label);
+                        S::add_left(&mut exact_scratch, label);
                     } else {
-                        P::exact_add_right(&mut exact_scratch, label);
+                        S::add_right(&mut exact_scratch, label);
                     }
                 }
                 let right_count = count - left_count;
@@ -895,13 +1025,35 @@ fn train_with_script<P: Profile, R: FeatureRow<P>>(
                 }
 
                 charge(&mut report, candidate_score_charge, member, task.path)?;
-                if let Some(score) = P::exact_score(&mut exact_scratch, left_count, right_count) {
-                    if score > 0
-                        && best.as_ref().is_none_or(|(current, current_feature, _)| {
-                            score > *current || (score == *current && feature < *current_feature)
-                        })
-                    {
-                        best = Some((score, feature, threshold));
+                match S::score(&mut exact_scratch, left_count, right_count) {
+                    exact::ScoreOutcome::Value(score) => {
+                        if score > 0
+                            && best.as_ref().is_none_or(|(current, current_feature, _)| {
+                                score > *current
+                                    || (score == *current && feature < *current_feature)
+                            })
+                        {
+                            best = Some((score, feature, threshold));
+                        }
+                    }
+                    exact::ScoreOutcome::Omit => {}
+                    exact::ScoreOutcome::Range => {
+                        return Err(ExtraTreesFitError::ExactScoreRangeExceeded {
+                            member,
+                            path: task.path,
+                        });
+                    }
+                    exact::ScoreOutcome::Scratch => {
+                        return Err(ExtraTreesFitError::ExactScratchOverflow {
+                            member,
+                            path: task.path,
+                        });
+                    }
+                    exact::ScoreOutcome::Divisor => {
+                        return Err(ExtraTreesFitError::ExactDivisorOverflow {
+                            member,
+                            path: task.path,
+                        });
                     }
                 }
             }
@@ -1037,6 +1189,260 @@ mod tests {
 
     fn four_row() -> (Vec<Vector>, [f32; 4]) {
         (rows_x(&[0.0, 1.0, 2.0, 3.0]), [0.0, 0.0, 4.0, 4.0])
+    }
+
+    #[test]
+    fn wide_score_charge_is_fixed() {
+        assert_eq!(<f32 as Profile>::WIDE_SCORE_CHARGE, 495);
+        assert_eq!(<f64 as Profile>::WIDE_SCORE_CHARGE, 4_786);
+    }
+
+    #[test]
+    fn et_legacy_charge_wk4() {
+        assert_eq!(super::score_charge(4), 357);
+    }
+
+    #[test]
+    fn et_legacy_charge_wk24() {
+        assert_eq!(super::score_charge(24), 3_937);
+    }
+
+    #[test]
+    fn et_shape_precedes_row_cap() {
+        let ragged = vec![Vector::from_slice(&[0.0]), Vector::from_slice(&[0.0, 1.0])];
+        let targets = vec![0.0_f32, 1.0];
+        let mut spec = ExtraTreesSpec::new(1, 1, 1, 1, 0, 0);
+        spec.limits.max_rows = 1;
+        assert!(matches!(
+            validate_input::<f32, Vector>(&ragged, &targets, &spec),
+            Err(ExtraTreesFitError::RaggedFeatures {
+                row: 1,
+                expected: 1,
+                actual: 2,
+            })
+        ));
+
+        // Matching widths reach the caller row cap instead.
+        let uniform = vec![Vector::from_slice(&[0.0]), Vector::from_slice(&[1.0])];
+        assert!(matches!(
+            validate_input::<f32, Vector>(&uniform, &targets, &spec),
+            Err(ExtraTreesFitError::RowLimitExceeded { rows: 2, limit: 1 })
+        ));
+    }
+
+    static RANGE_SCORER_CALLS: std::sync::atomic::AtomicUsize =
+        std::sync::atomic::AtomicUsize::new(0);
+
+    struct RangeScorer;
+    impl ExactScorer<f32> for RangeScorer {
+        type Scratch = ();
+        fn new_scratch() {}
+        fn reset(_: &mut ()) {}
+        fn add_left(_: &mut (), _: f32) {}
+        fn add_right(_: &mut (), _: f32) {}
+        fn score(_: &mut (), _: usize, _: usize) -> exact::ScoreOutcome {
+            RANGE_SCORER_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            exact::ScoreOutcome::Range
+        }
+        fn score_charge(_: u32) -> u64 {
+            1
+        }
+    }
+
+    #[test]
+    fn et_admission_scan_precedes_member_score() {
+        let (features, targets) = four_row();
+        let mut spec = ExtraTreesSpec::new(1, 1, 1, 1, 0x132, 0);
+        spec.limits.max_work = u64::MAX;
+        let dimension = validate_input::<f32, _>(&features, &targets, &spec).unwrap();
+
+        let mut bad = targets;
+        bad[0] = f32::NAN;
+        RANGE_SCORER_CALLS.store(0, std::sync::atomic::Ordering::SeqCst);
+        let error =
+            train_validated::<f32, Vector, RangeScorer>(&features, &bad, &spec, None, dimension)
+                .unwrap_err();
+        assert!(
+            matches!(error, ExtraTreesFitError::NonFiniteTrainingValue { row: 0 }),
+            "got {error:?}"
+        );
+        assert_eq!(
+            RANGE_SCORER_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
+
+        RANGE_SCORER_CALLS.store(0, std::sync::atomic::Ordering::SeqCst);
+        let error = train_validated::<f32, Vector, RangeScorer>(
+            &features, &targets, &spec, None, dimension,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error, ExtraTreesFitError::ExactScoreRangeExceeded { .. }),
+            "got {error:?}"
+        );
+        assert!(RANGE_SCORER_CALLS.load(std::sync::atomic::Ordering::SeqCst) > 0);
+    }
+
+    #[test]
+    fn et_option_c_catchall() {
+        let (features, targets) = four_row();
+        let mut spec = ExtraTreesSpec::new(1, 1, 1, 1, 0x132, 0);
+        spec.limits.max_work = u64::MAX;
+        let dimension = validate_input::<f32, _>(&features, &targets, &spec).unwrap();
+        let original = train_validated::<f32, Vector, RangeScorer>(
+            &features, &targets, &spec, None, dimension,
+        )
+        .unwrap_err();
+        let (member, path) = match &original {
+            ExtraTreesFitError::ExactScoreRangeExceeded { member, path } => (*member, *path),
+            other => panic!("expected ExactScoreRangeExceeded, got {other:?}"),
+        };
+
+        // Downstream consumer of the non-exhaustive public error: an explicit arm
+        // plus the required `other => Err(other)` catch-all.
+        fn downstream(error: ExtraTreesFitError) -> Result<(), ExtraTreesFitError> {
+            match error {
+                ExtraTreesFitError::FeatureLimitExceeded { features, limit } => {
+                    Err(ExtraTreesFitError::FeatureLimitExceeded { features, limit })
+                }
+                other => Err(other),
+            }
+        }
+
+        let propagated = downstream(original).unwrap_err();
+        match propagated {
+            ExtraTreesFitError::ExactScoreRangeExceeded {
+                member: propagated_member,
+                path: propagated_path,
+            } => {
+                assert_eq!(propagated_member, member);
+                assert_eq!(propagated_path, path);
+            }
+            other => panic!("catch-all returned {other:?}"),
+        }
+    }
+
+    #[test]
+    fn et_zero_budget_precedence() {
+        let (features, targets) = four_row();
+
+        let mut spec = ExtraTreesSpec::new(1, 1, 2, 1, 0, 0);
+        spec.limits.max_work = 0;
+        let mut script = VecDeque::from(vec![1u64 << 23]);
+        let error =
+            train_scripted::<f32, Vector>(&features, &targets, &spec, &mut script).unwrap_err();
+        assert!(matches!(
+            error,
+            ExtraTreesFitError::FitBudgetExhausted { .. }
+        ));
+
+        let mut spec = ExtraTreesSpec::new(1, 1, 2, 1, 0, 0);
+        spec.limits.max_logical_draws = 0;
+        let mut script = VecDeque::from(vec![1u64 << 23]);
+        let error =
+            train_scripted::<f32, Vector>(&features, &targets, &spec, &mut script).unwrap_err();
+        assert!(matches!(
+            error,
+            ExtraTreesFitError::LogicalDrawBudgetExhausted { .. }
+        ));
+
+        let mut spec = ExtraTreesSpec::new(1, 1, 2, 1, 0, 0);
+        spec.limits.max_raw_attempts = 0;
+        let mut script = VecDeque::new();
+        let error =
+            train_scripted::<f32, Vector>(&features, &targets, &spec, &mut script).unwrap_err();
+        assert!(matches!(
+            error,
+            ExtraTreesFitError::RawDrawBudgetExhausted { .. }
+        ));
+
+        let mut spec = ExtraTreesSpec::new(1, 1, 2, 1, 0, 0);
+        spec.limits.max_retained_bytes = 0;
+        let mut script = VecDeque::from(vec![1u64 << 23]);
+        let error =
+            train_scripted::<f32, Vector>(&features, &targets, &spec, &mut script).unwrap_err();
+        assert!(matches!(
+            error,
+            ExtraTreesFitError::RetainedBytesExceeded { .. }
+        ));
+    }
+
+    #[test]
+    fn wide_fit_path_predicts() {
+        let (features, targets) = four_row();
+        let spec = ExtraTreesSpec::new(1, 1, 1, 1, 0x132, 0);
+        let dimension = validate_input::<f32, _>(&features, &targets, &spec).unwrap();
+        let out = train_validated::<f32, _, Wide<f32>>(&features, &targets, &spec, None, dimension)
+            .expect("forced-wide fit");
+        assert_eq!(out.members.len(), 1);
+    }
+
+    #[test]
+    fn forced_wide_four_row_582() {
+        let (features, targets) = four_row();
+        let mut spec = ExtraTreesSpec::new(1, 1, 2, 1, 0, 0);
+        spec.limits.max_work = 582;
+        let dimension = validate_input::<f32, _>(&features, &targets, &spec).unwrap();
+        let mut script = VecDeque::from(vec![1u64 << 23]);
+        let out = train_validated::<f32, _, Wide<f32>>(
+            &features,
+            &targets,
+            &spec,
+            Some(&mut script),
+            dimension,
+        )
+        .expect("forced-wide 582 fits");
+        assert_eq!(out.report.charged_work, 582);
+
+        let mut script = VecDeque::from(vec![1u64 << 23]);
+        spec.limits.max_work = 349;
+        let error = train_validated::<f32, _, Wide<f32>>(
+            &features,
+            &targets,
+            &spec,
+            Some(&mut script),
+            dimension,
+        )
+        .unwrap_err();
+        assert_eq!(
+            error,
+            ExtraTreesFitError::FitBudgetExhausted {
+                member: 0,
+                path: 1,
+                required: 495,
+                remaining: 285,
+            }
+        );
+    }
+
+    #[test]
+    fn et_selector_no_extra_pass() {
+        let (features, targets) = four_row();
+        let mut legacy_spec = ExtraTreesSpec::new(1, 1, 2, 1, 0, 0);
+        legacy_spec.limits.max_work = 349;
+        let mut script = VecDeque::from(vec![1u64 << 23]);
+        let legacy =
+            train_scripted::<f32, Vector>(&features, &targets, &legacy_spec, &mut script).unwrap();
+        assert_eq!(legacy.report.charged_work, 349);
+        assert_eq!(legacy.report.row_visits, 28);
+
+        let mut wide_spec = ExtraTreesSpec::new(1, 1, 2, 1, 0, 0);
+        wide_spec.limits.max_work = 582;
+        let dimension = validate_input::<f32, _>(&features, &targets, &wide_spec).unwrap();
+        let mut script = VecDeque::from(vec![1u64 << 23]);
+        let wide = train_validated::<f32, _, Wide<f32>>(
+            &features,
+            &targets,
+            &wide_spec,
+            Some(&mut script),
+            dimension,
+        )
+        .unwrap();
+        assert_eq!(wide.report.charged_work, 582);
+        assert_eq!(
+            wide.report.row_visits, 28,
+            "selector adds no scan; only the score charge differs"
+        );
     }
 
     #[test]
@@ -1397,5 +1803,125 @@ mod tests {
             ExtraTreesFitError::FitBudgetExhausted { required: 4, .. }
         ));
         assert_eq!(script.len(), 1, "no threshold draw may be consumed");
+    }
+
+    // Synthetic `FeatureRow` reporting width `MAX_FEATURES + 1` without holding
+    // real feature values. The width check rejects before any feature value is
+    // read, so this exercises the hard-feature precedence without a ~2 GiB set
+    // of concrete `Vector` rows.
+    #[derive(Clone, Copy)]
+    struct WideFeatureRow;
+
+    impl FeatureRow<f32> for WideFeatureRow {
+        fn width(&self) -> usize {
+            MAX_FEATURES + 1
+        }
+        fn feature(&self, _index: usize) -> f32 {
+            0.0
+        }
+    }
+
+    fn wide_synthetic_fixture() -> (Vec<WideFeatureRow>, Vec<f32>) {
+        let rows = DEFAULT_MAX_ROWS + 1;
+        (vec![WideFeatureRow; rows], vec![0.0f32; rows])
+    }
+
+    #[test]
+    fn et_hard_feature_precedes_row_cap() {
+        let (features, targets) = wide_synthetic_fixture();
+        assert_eq!(features.len(), DEFAULT_MAX_ROWS + 1);
+        let mut spec = ExtraTreesSpec::new(1, 1, 1, 1, 0, 0);
+        // Row cap exceeded as well; the hard feature guard must win.
+        spec.limits.max_rows = DEFAULT_MAX_ROWS;
+
+        reset_selector_observations();
+        let error = train::<f32, WideFeatureRow>(&features, &targets, &spec).unwrap_err();
+        assert_eq!(
+            error,
+            ExtraTreesFitError::FeatureLimitExceeded {
+                features: MAX_FEATURES + 1,
+                limit: MAX_FEATURES,
+            }
+        );
+        assert_eq!(
+            selector_observations(),
+            0,
+            "hard feature rejection precedes scorer selection"
+        );
+    }
+
+    #[test]
+    fn et_hard_feature_alone_with_raised_rows() {
+        let (features, targets) = wide_synthetic_fixture();
+        assert_eq!(features.len(), DEFAULT_MAX_ROWS + 1);
+        let mut spec = ExtraTreesSpec::new(1, 1, 1, 1, 0, 0);
+        // Row count admitted; only the hard feature guard can reject.
+        spec.limits.max_rows = DEFAULT_MAX_ROWS + 1;
+
+        reset_selector_observations();
+        let error = train::<f32, WideFeatureRow>(&features, &targets, &spec).unwrap_err();
+        assert_eq!(
+            error,
+            ExtraTreesFitError::FeatureLimitExceeded {
+                features: MAX_FEATURES + 1,
+                limit: MAX_FEATURES,
+            }
+        );
+        assert_eq!(
+            selector_observations(),
+            0,
+            "hard feature rejection precedes scorer selection"
+        );
+    }
+
+    #[test]
+    fn et_label_envelope_c() {
+        let (features, mut targets) = four_row();
+        let limit = 2f32.powi(40);
+        targets[0] = f32::from_bits(limit.to_bits() + 1);
+        assert!(targets[0].is_finite());
+        let spec = ExtraTreesSpec::new(1, 1, 1, 1, 0, 0);
+        let error = train::<f32, Vector>(&features, &targets, &spec).unwrap_err();
+        assert_eq!(error, ExtraTreesFitError::TargetEnvelopeExceeded { row: 0 });
+    }
+
+    #[test]
+    fn et_admission_charge_precedes_nonfinite() {
+        let (features, mut targets) = four_row();
+        targets[0] = f32::NAN;
+        let mut spec = ExtraTreesSpec::new(1, 1, 2, 1, 0, 0);
+        spec.limits.max_work = 0;
+        let error = train::<f32, Vector>(&features, &targets, &spec).unwrap_err();
+        assert!(
+            matches!(error, ExtraTreesFitError::FitBudgetExhausted { .. }),
+            "got {error:?}"
+        );
+    }
+
+    #[test]
+    fn et_allocation_precedes_charge() {
+        let (features, mut targets) = four_row();
+        targets[0] = f32::NAN;
+        let mut spec = ExtraTreesSpec::new(1, 1, 2, 1, 0, 0);
+        spec.limits.max_work = 0;
+        FAIL_NEXT_ALLOC.with(|flag| flag.set(true));
+        let error = train::<f32, Vector>(&features, &targets, &spec).unwrap_err();
+        assert_eq!(error, ExtraTreesFitError::AllocationFailed);
+    }
+
+    #[test]
+    fn et_divisor_overflow_seam() {
+        let (features, targets) = four_row();
+        let mut spec = ExtraTreesSpec::new(1, 1, 2, 1, 0, 0);
+        spec.limits.max_work = u64::MAX;
+        let dimension = validate_input::<f32, _>(&features, &targets, &spec).unwrap();
+        exact::FORCE_DIVISOR_OVERFLOW.with(|flag| flag.set(true));
+        let error =
+            train_validated::<f32, _, Wide<f32>>(&features, &targets, &spec, None, dimension)
+                .unwrap_err();
+        assert!(
+            matches!(error, ExtraTreesFitError::ExactDivisorOverflow { .. }),
+            "got {error:?}"
+        );
     }
 }

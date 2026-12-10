@@ -5,9 +5,8 @@
 
 use seqvex::foundation::numerical::Vector;
 use seqvex::models::trees::extra_trees::{
-    DEFAULT_LOGICAL_DRAWS, DEFAULT_RAW_ATTEMPTS, DEFAULT_RETAINED_BYTES, DEFAULT_WORK_LIMIT,
-    ExtraTrees, ExtraTreesFitError, ExtraTreesSpec, MAX_DEPTH, MAX_FEATURES, MAX_FOREST_NODES,
-    MAX_MEMBERS, MAX_NODES_PER_MEMBER, MAX_ROWS,
+    DEFAULT_MAX_ROWS, ExtraTrees, ExtraTreesFitError, ExtraTreesLimits, ExtraTreesSpec, MAX_DEPTH,
+    MAX_FEATURES, MAX_FOREST_NODES, MAX_MEMBERS, MAX_NODES_PER_MEMBER,
 };
 
 fn four_rows() -> (Vec<Vector>, [f32; 4]) {
@@ -54,10 +53,6 @@ fn structural_limits_are_rejected() {
     let base = ExtraTreesSpec::new(1, 1, 1, 1, 0, 0);
 
     let mut spec = base;
-    spec.limits.max_rows = MAX_ROWS + 1;
-    expect_invalid(&spec, "limits.max_rows");
-
-    let mut spec = base;
     spec.limits.max_features = MAX_FEATURES + 1;
     expect_invalid(&spec, "limits.max_features");
 
@@ -76,22 +71,6 @@ fn structural_limits_are_rejected() {
     let mut spec = base;
     spec.limits.max_forest_nodes = MAX_FOREST_NODES + 1;
     expect_invalid(&spec, "limits.max_forest_nodes");
-
-    let mut spec = base;
-    spec.limits.max_work = DEFAULT_WORK_LIMIT + 1;
-    expect_invalid(&spec, "limits.max_work");
-
-    let mut spec = base;
-    spec.limits.max_logical_draws = DEFAULT_LOGICAL_DRAWS + 1;
-    expect_invalid(&spec, "limits.max_logical_draws");
-
-    let mut spec = base;
-    spec.limits.max_raw_attempts = DEFAULT_RAW_ATTEMPTS + 1;
-    expect_invalid(&spec, "limits.max_raw_attempts");
-
-    let mut spec = base;
-    spec.limits.max_retained_bytes = DEFAULT_RETAINED_BYTES + 1;
-    expect_invalid(&spec, "limits.max_retained_bytes");
 }
 
 #[test]
@@ -122,6 +101,34 @@ fn actual_feature_dimension_is_rejected() {
 }
 
 #[test]
+fn public_hard_feature_precedes_row_cap() {
+    // Two real `Vector` rows of width `MAX_FEATURES + 1`. The hard feature
+    // guard must win whether or not the caller row cap also rejects.
+    let features = vec![
+        Vector::from_slice(&vec![0.0f32; MAX_FEATURES + 1]),
+        Vector::from_slice(&vec![1.0f32; MAX_FEATURES + 1]),
+    ];
+    let targets = [0.0f32, 1.0];
+    let expected = ExtraTreesFitError::FeatureLimitExceeded {
+        features: MAX_FEATURES + 1,
+        limit: MAX_FEATURES,
+    };
+
+    let mut spec = ExtraTreesSpec::new(1, 1, 1, 1, 0, 0);
+    spec.limits.max_rows = 1;
+    assert_eq!(
+        ExtraTrees::fit_f32(&features, &targets, &spec).unwrap_err(),
+        expected
+    );
+
+    spec.limits.max_rows = 2;
+    assert_eq!(
+        ExtraTrees::fit_f32(&features, &targets, &spec).unwrap_err(),
+        expected
+    );
+}
+
+#[test]
 fn node_ceilings_fail_with_typed_errors() {
     let (features, targets) = four_rows();
 
@@ -144,4 +151,69 @@ fn node_ceilings_fail_with_typed_errors() {
         error,
         ExtraTreesFitError::ForestNodeLimitExceeded { nodes: 3, limit: 1 }
     );
+}
+
+#[allow(deprecated)]
+#[test]
+fn et_max_rows_alias_compat() {
+    // M1/H7: `MAX_ROWS` is a deprecated alias for `DEFAULT_MAX_ROWS` (a caller budget).
+    let alias = seqvex::models::trees::extra_trees::MAX_ROWS;
+    assert_eq!(alias, DEFAULT_MAX_ROWS);
+    assert_eq!(ExtraTreesLimits::default().max_rows, DEFAULT_MAX_ROWS);
+    let (features, targets) = four_rows();
+
+    // `DEFAULT_MAX_ROWS + 1` is accepted as a configured caller budget.
+    let mut spec = ExtraTreesSpec::new(1, 1, 2, 1, 0, 0);
+    spec.limits.max_rows = DEFAULT_MAX_ROWS + 1;
+    let model =
+        ExtraTrees::fit_f32(&features, &targets, &spec).expect("raised caller budget admits");
+    assert!(model.predict(&features[0]).unwrap().is_finite());
+
+    // The caller budget is enforced.
+    spec.limits.max_rows = 3;
+    let error = ExtraTrees::fit_f32(&features, &targets, &spec).unwrap_err();
+    assert_eq!(
+        error,
+        ExtraTreesFitError::RowLimitExceeded { rows: 4, limit: 3 }
+    );
+}
+
+#[test]
+fn et_zero_max_rows_row_limit() {
+    let (features, targets) = four_rows();
+    let mut spec = ExtraTreesSpec::new(1, 1, 1, 1, 0, 0);
+    spec.limits.max_rows = 0;
+    let error = ExtraTrees::fit_f32(&features, &targets, &spec).unwrap_err();
+    assert_eq!(
+        error,
+        ExtraTreesFitError::RowLimitExceeded { rows: 4, limit: 0 }
+    );
+}
+
+#[test]
+fn et_feature_limit_catchall() {
+    let features = vec![
+        Vector::from_slice(&vec![0.0f32; MAX_FEATURES + 1]),
+        Vector::from_slice(&vec![1.0f32; MAX_FEATURES + 1]),
+    ];
+    let targets = [0.0f32, 1.0];
+    let spec = ExtraTreesSpec::new(1, 1, 1, 1, 0, 0);
+    let original = ExtraTrees::fit_f32(&features, &targets, &spec).unwrap_err();
+
+    fn downstream(error: ExtraTreesFitError) -> Result<(), ExtraTreesFitError> {
+        match error {
+            ExtraTreesFitError::FeatureLimitExceeded { features, limit } => {
+                Err(ExtraTreesFitError::FeatureLimitExceeded { features, limit })
+            }
+            other => Err(other),
+        }
+    }
+
+    match downstream(original).unwrap_err() {
+        ExtraTreesFitError::FeatureLimitExceeded { features, limit } => {
+            assert_eq!(features, MAX_FEATURES + 1);
+            assert_eq!(limit, MAX_FEATURES);
+        }
+        other => panic!("catch-all returned {other:?}"),
+    }
 }

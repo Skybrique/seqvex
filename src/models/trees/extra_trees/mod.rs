@@ -41,8 +41,11 @@ pub(crate) use fit::FitReport;
 
 /// Maximum member count supported by the stack prediction buffers.
 pub const MAX_MEMBERS: usize = 256;
-/// Default and maximum eligible training rows.
-pub const MAX_ROWS: usize = 1 << 20;
+/// Default eligible training-row budget (H7 caller budget).
+pub const DEFAULT_MAX_ROWS: usize = 1 << 20;
+/// Deprecated alias for [`DEFAULT_MAX_ROWS`]; row count is a caller budget.
+#[deprecated(note = "use DEFAULT_MAX_ROWS; row count is a caller budget")]
+pub const MAX_ROWS: usize = DEFAULT_MAX_ROWS;
 /// Default and maximum feature width.
 pub const MAX_FEATURES: usize = 512;
 /// Default maximum tree depth.
@@ -80,7 +83,7 @@ pub struct ExtraTreesLimits {
 impl Default for ExtraTreesLimits {
     fn default() -> Self {
         Self {
-            max_rows: MAX_ROWS,
+            max_rows: DEFAULT_MAX_ROWS,
             max_features: MAX_FEATURES,
             max_members: MAX_MEMBERS,
             max_depth: MAX_DEPTH,
@@ -865,6 +868,20 @@ mod tests {
         assert_eq!(b.report().members, 1);
         let upper32 = Vector::from_slice(&[(1.0 + 2f64.powi(-24)) as f32]);
         assert_eq!(b.predict(&upper32).unwrap(), 0.0);
+
+        // Representable probes predict identically across the checked conversion.
+        let low64 = Vector64::from_slice(&[1.0]);
+        let high64 = Vector64::from_slice(&[1.0 + 2f64.powi(-23)]);
+        let low32 = Vector::from_slice(&[1.0]);
+        let high32 = Vector::from_slice(&[(1.0 + 2f64.powi(-23)) as f32]);
+        assert_eq!(
+            a.predict(&low64).unwrap() as f32,
+            b.predict(&low32).unwrap()
+        );
+        assert_eq!(
+            a.predict(&high64).unwrap() as f32,
+            b.predict(&high32).unwrap()
+        );
         assert_eq!(a.members()[0].nodes().len(), b.members()[0].nodes().len());
     }
 

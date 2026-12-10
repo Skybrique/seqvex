@@ -58,6 +58,20 @@ signed accumulation, square, shift, low-bit extraction and rounding touch only
 the active limbs. A narrow candidate following a wide one resets the active
 lengths and overwrites/zeros the active ranges, so stale limbs cannot be read.
 
+Two layouts exist. Through `2^20` rows the fit selects the landed one-limb
+scorer (**47** C / **209** A live limbs, dynamic `score_charge(w_k)`). Above
+`2^20` it selects the wide three-limb scorer once per fit (**47** C / **206** A,
+with the `R`/`D` remainder and margin buffers widened to `6`/`20`): `m =
+n·n_L·n_R` is formed as three limbs, the streamed Knuth Algorithm D divides
+`A >> E` (including the two-correction and add-back paths), and the rounded
+result is rejected as `ExactScoreRangeExceeded` only when it is non-finite for
+the profile. Both layouts share the exact-score formula, split/tie order, and
+draw/scan order; the selector replaces the old actual-row guard and adds no
+scan, allocation, or charged work. Typed wide failures are
+`ExactScoreRangeExceeded`, `ExactScratchOverflow`, and `ExactDivisorOverflow`
+(from the internal `Range`/`Scratch`/`Divisor` outcomes), and
+`ExtraTreesFitError` is `#[non_exhaustive]`.
+
 ## Profiles
 
 | Profile | Fit | Serving | Notes |
@@ -94,10 +108,16 @@ The fit is charged in weighted units (`2^30` by default). A limb-position step
 includes fused per-position reads, arithmetic, and writes; repeated traversals
 count separately. Admission is **one row-level unit per row**, before any member
 draws or tree work; the root label magnitude is computed there and reused across
-members. The candidate scan charges `n_node · (1 + 4W_node)`; the existing score
-charge is unchanged. Caller limits above the hard ceilings (members, rows,
-features, depth, nodes, work, draws, retained bytes) are rejected with a typed
-error rather than clamped. `row_visits` is reported separately as a shape
+members. The candidate scan charges `n_node · (1 + 4W_node)`; the score charge
+is the landed dynamic `score_charge(w_k)` through `2^20` rows, while the wide
+scorer reserves the fixed **495** C / **4,786** A charge above `2^20`. Row count
+is a caller budget (the H7 selector dispatches on total rows), while the
+feature, member, depth, node, and forest ceilings and the caller row/feature caps
+remain typed rejections rather than clamps. Work, logical-draw, raw-attempt, and
+retained-byte limits are caller-configured budgets with no above-default
+rejection; each is enforced at its own phase (`FitBudgetExhausted`,
+`LogicalDrawBudgetExhausted`, `RawDrawBudgetExhausted`, `RetainedBytesExceeded`).
+`row_visits` is reported separately as a shape
 diagnostic. Preflights are performed before the work they fund, so a budget that
 is one unit short returns `FitBudgetExhausted { required, remaining, .. }`,
 produces no artifact, and leaves the active forest unchanged. RNG draws have

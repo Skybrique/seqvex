@@ -187,8 +187,8 @@ revision, toolchain, machine, and raw evidence.
 
 **References:**
 
-- [Design record](../../../../.kilo/plans/1796389439289-p5-gradient-boosting-design.md)
-- [Implementation plan](../../../../.kilo/plans/1796389439289-p5-gradient-boosting-implementation-plan.md)
+- Design `GB-REG-TD-0.10` and implementation plan `GB-REG-IP-0.2a`.
+  See the [implementation and review record for #128](https://github.com/Skybrique/seqvex/issues/128).
 - [Model training contract](../../../../docs/DEVELOPMENT.md#model-training-and-valid-inference--mandatory)
 - [Failure and recovery](../../../../docs/FAILURE_AND_RECOVERY.md)
 - [Benchmark contract](../../../../docs/BENCHMARK.md)

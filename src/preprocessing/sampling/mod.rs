@@ -25,8 +25,10 @@ use std::ops::Range;
 use crate::foundation::numerical::RandomGenerator;
 
 mod sequential_f32;
+mod sequential_wide;
 
 pub use sequential_f32::sample_training_sequential_f32;
+pub(crate) use sequential_wide::sample_training_sequential_wide;
 
 /// Exact-integer limit for outcome-span and weight arithmetic.
 const OUTCOME_SPAN_LIMIT: u128 = 1_u128 << 53;
@@ -195,7 +197,11 @@ impl TrainingSample {
     }
 }
 
-/// Validation, capacity, or applicability failure. No draw is performed on error.
+/// Validation, capacity, applicability, or allocation failure.
+///
+/// Preflight failures perform no draw. A post-selection output-allocation
+/// failure returns no sample after private selection (the locally consumed
+/// selection draws are discarded); caller state is unchanged.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum SamplingError {
@@ -376,6 +382,55 @@ pub enum SamplingError {
         /// Unit index.
         unit: usize,
     },
+    /// A fallible buffer reservation was refused.
+    ///
+    /// Plan and ticket-vector failures occur before any draw; a realized-output
+    /// failure occurs after private selection and returns no sample.
+    AllocationFailed {
+        /// Buffer name.
+        buffer: &'static str,
+        /// Requested bytes.
+        bytes: usize,
+    },
+    /// The wide draw count exceeds `2^53 - 1`.
+    ///
+    /// Reachable; returned before any allocation or draw.
+    WideCountUnsupported {
+        /// Requested draw count.
+        computed: u128,
+        /// Limit (`2^53 - 1`).
+        limit: u128,
+    },
+    /// A wide operand exceeds its exact domain (`2^53`).
+    ///
+    /// Defensive: public preflight returns `OutcomeSpanOverflow` first.
+    WideOperandUnsupported {
+        /// Operand field name.
+        field: &'static str,
+        /// Supplied value.
+        value: u128,
+        /// Limit.
+        limit: u128,
+    },
+    /// A selected wide weight was zero before ticket conversion.
+    WideZeroWeight {
+        /// Zero-based draw index.
+        draw_index: u64,
+        /// Unit index.
+        unit: usize,
+    },
+    /// A wide per-draw weight overflowed its checked integer bound.
+    WideWeightOverflow {
+        /// Unit index.
+        unit: usize,
+    },
+    /// The wide ticket total overflowed `u64`.
+    WideTicketOverflow {
+        /// Computed total.
+        computed: u128,
+        /// Limit (`u64::MAX`).
+        limit: u128,
+    },
 }
 
 impl fmt::Display for SamplingError {
@@ -503,6 +558,32 @@ impl fmt::Display for SamplingError {
             Self::F32WeightQuantumOverflow { draw_index, unit } => write!(
                 formatter,
                 "strict f32 ticket quantum overflow at draw {draw_index} unit {unit}"
+            ),
+            Self::AllocationFailed { buffer, bytes } => {
+                write!(formatter, "allocation of {bytes} bytes for {buffer} failed")
+            }
+            Self::WideCountUnsupported { computed, limit } => write!(
+                formatter,
+                "wide draw count {computed} exceeds limit {limit}"
+            ),
+            Self::WideOperandUnsupported {
+                field,
+                value,
+                limit,
+            } => write!(
+                formatter,
+                "wide operand {field}={value} exceeds limit {limit}"
+            ),
+            Self::WideZeroWeight { draw_index, unit } => write!(
+                formatter,
+                "wide weight underflow at draw {draw_index} unit {unit}"
+            ),
+            Self::WideWeightOverflow { unit } => {
+                write!(formatter, "wide weight overflow at unit {unit}")
+            }
+            Self::WideTicketOverflow { computed, limit } => write!(
+                formatter,
+                "wide ticket total {computed} exceeds limit {limit}"
             ),
         }
     }

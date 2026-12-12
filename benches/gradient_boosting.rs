@@ -394,6 +394,105 @@ fn snapshot_a_nodes(model: &GradientBoosting64) -> Vec<Vec<NodeBits>> {
         .collect()
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct AState {
+    f0_bits: u64,
+    nodes: Vec<Vec<NodeBits>>,
+    predictions: Vec<u64>,
+}
+
+fn snapshot_a(model: &GradientBoosting64, probes: &[Observation<Vector64>]) -> AState {
+    AState {
+        f0_bits: model.initial_score().to_bits(),
+        nodes: snapshot_a_nodes(model),
+        predictions: scalar_a(model, probes)
+            .iter()
+            .map(|value| value.to_bits())
+            .collect(),
+    }
+}
+
+fn reference_predict_f32(model: &GradientBoosting64, probe: &Vector) -> f32 {
+    let features = probe.as_slice();
+    let mut acc = model.initial_score() as f32;
+    for tree in model.trees() {
+        let nodes = tree.nodes();
+        let mut index = 0;
+        loop {
+            match &nodes[index] {
+                DecisionTreeNode64::Split {
+                    feature_index,
+                    threshold,
+                    left,
+                    right,
+                } => {
+                    index = if features[*feature_index] <= (*threshold as f32) {
+                        *left
+                    } else {
+                        *right
+                    };
+                }
+                DecisionTreeNode64::Leaf { value } => {
+                    acc += *value as f32;
+                    break;
+                }
+            }
+        }
+    }
+    acc
+}
+
+fn assert_profile_b_reference(
+    fixture: &Fixture,
+    a: &GradientBoosting64,
+    b: &GradientBoosting,
+    before: &AState,
+) {
+    assert_eq!(
+        before.f0_bits,
+        a.initial_score().to_bits(),
+        "live A F0 bits changed during conversion"
+    );
+    assert_eq!(
+        before.nodes,
+        snapshot_a_nodes(a),
+        "live A node bits changed during conversion"
+    );
+    let after_predictions: Vec<u64> = scalar_a(a, &fixture.probe64)
+        .iter()
+        .map(|value| value.to_bits())
+        .collect();
+    assert_eq!(
+        before.predictions, after_predictions,
+        "live A predictions changed during conversion"
+    );
+    assert_eq!(
+        b.initial_score().to_bits(),
+        (a.initial_score() as f32).to_bits(),
+        "B F0 bits are not the rounded A F0"
+    );
+    for (index, probe) in fixture.probe32.iter().enumerate() {
+        let expected = reference_predict_f32(a, probe.value());
+        assert!(
+            expected.is_finite(),
+            "reference prediction {index} is non-finite"
+        );
+        let actual = b.predict(probe.value()).expect("B scalar prediction");
+        assert_eq!(
+            actual.to_bits(),
+            expected.to_bits(),
+            "profile B reference mismatch at probe {index}: expected {:#010x}, actual {:#010x}",
+            expected.to_bits(),
+            actual.to_bits()
+        );
+    }
+    println!(
+        "gb_guard name=profile_b_reference status=pass probes={} f0_bits=0x{:08x}",
+        fixture.probe32.len(),
+        b.initial_score().to_bits()
+    );
+}
+
 fn validate_tree_64(tree: &DecisionTree64, dimension: usize) {
     let nodes = tree.nodes();
     assert!(!nodes.is_empty(), "empty A tree");
@@ -753,35 +852,8 @@ fn run_guards(
     a: &GradientBoosting64,
     b: &GradientBoosting,
     c: &GradientBoosting,
-    exact_hashes: bool,
 ) {
-    assert_fixture(fixture, exact_hashes);
-    assert_fit_a(a, &fixture.config);
     assert_fit_c(c, &fixture.config);
-    assert_b_conversion(a, b);
-
-    let before_nodes = snapshot_a_nodes(a);
-    let before_predictions: Vec<u64> = scalar_a(a, &fixture.probe64)
-        .iter()
-        .map(|value| value.to_bits())
-        .collect();
-    let converted = a.to_serving_f32().expect("guard conversion");
-    assert_eq!(
-        before_nodes,
-        snapshot_a_nodes(a),
-        "live A node bits changed during conversion"
-    );
-    let after_predictions: Vec<u64> = scalar_a(a, &fixture.probe64)
-        .iter()
-        .map(|value| value.to_bits())
-        .collect();
-    assert_eq!(
-        before_predictions, after_predictions,
-        "live A predictions changed during conversion"
-    );
-    assert_b_conversion(a, &converted);
-    drop(converted);
-    println!("gb_guard name=live_a_snapshot status=pass");
 
     assert_serving_a(a, &fixture.probe64, fixture.config.group);
     assert_serving_32(b, &fixture.probe32, fixture.config.group, "B");
@@ -917,14 +989,30 @@ fn measure_predict(
     }
 }
 
+fn build_guarded_models(
+    fixture: &Fixture,
+    spec64: &GradientBoostingSpec64,
+    spec32: &GradientBoostingSpec32,
+    exact_hashes: bool,
+) -> (GradientBoosting64, GradientBoosting, GradientBoosting) {
+    assert_fixture(fixture, exact_hashes);
+    let a = fit_a(fixture, spec64);
+    assert_fit_a(&a, &fixture.config);
+    let before = snapshot_a(&a, &fixture.probe64);
+    let b = a.to_serving_f32().expect("B conversion");
+    assert_b_conversion(&a, &b);
+    assert_profile_b_reference(fixture, &a, &b, &before);
+    drop(before);
+    let c = fit_c(fixture, spec32);
+    (a, b, c)
+}
+
 fn run_timing() {
     let fixture = Fixture::new(RELEASE);
     let spec64 = spec64(&RELEASE);
     let spec32 = spec32(&RELEASE);
-    let a = fit_a(&fixture, &spec64);
-    let b = a.to_serving_f32().expect("B conversion");
-    let c = fit_c(&fixture, &spec32);
-    run_guards(&fixture, &a, &b, &c, true);
+    let (a, b, c) = build_guarded_models(&fixture, &spec64, &spec32, true);
+    run_guards(&fixture, &a, &b, &c);
     print_workload(&fixture, &spec64);
 
     let rows = fixture.config.train_rows;
@@ -1046,10 +1134,8 @@ fn run_memory() {
     let spec32 = spec32(&RELEASE);
 
     {
-        let a = fit_a(&fixture, &spec64);
-        let b = a.to_serving_f32().expect("guard B");
-        let c = fit_c(&fixture, &spec32);
-        run_guards(&fixture, &a, &b, &c, true);
+        let (a, b, c) = build_guarded_models(&fixture, &spec64, &spec32, true);
+        run_guards(&fixture, &a, &b, &c);
     }
     let fixture_baseline = common::live_bytes();
     print_workload(&fixture, &spec64);
@@ -1191,10 +1277,8 @@ fn run_debug_smoke() {
     let fixture = Fixture::new(DEBUG);
     let spec64 = spec64(&DEBUG);
     let spec32 = spec32(&DEBUG);
-    let a = fit_a(&fixture, &spec64);
-    let b = a.to_serving_f32().expect("debug B");
-    let c = fit_c(&fixture, &spec32);
-    run_guards(&fixture, &a, &b, &c, false);
+    let (a, b, c) = build_guarded_models(&fixture, &spec64, &spec32, false);
+    run_guards(&fixture, &a, &b, &c);
     println!(
         "gb_debug_smoke rows={} train={} probes={} features={} rounds={} max_depth={} max_leaves={} min_leaf={} group={}",
         fixture.config.total_rows,

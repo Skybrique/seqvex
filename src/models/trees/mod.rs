@@ -1,7 +1,7 @@
 //! Tree-based model family.
 //!
-//! Holds the Decision Tree model at [`decision_tree`] and the Extra Trees
-//! regression forest at [`extra_trees`].
+//! Holds the [`decision_tree`] model, the [`extra_trees`] regression forest,
+//! and the [`gradient_boosting`] regression model.
 
 pub mod decision_tree;
 pub mod extra_trees;

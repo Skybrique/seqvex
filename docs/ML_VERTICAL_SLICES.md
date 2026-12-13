@@ -72,6 +72,7 @@ this matrix does not create or close Issues.
 | **GRU bounded micro-batch** | #34 | Bounded, ordered micro-batch over existing GRU semantics | Hidden state `h` per stream | Reference path only; do not touch the executor-owned workspace | Ordered fold; **not** independent; unchanged failure semantics | Recurrence/execution components implemented; training missing; historical bounded batch-size sweep recorded |
 | **Recursive Least Squares** | #26 | Ordered online adaptation of `(w, P)` | Adaptive `w` and covariance `P` per stream | `d`-vectors and `d×d` rank-1 update scratch | Ordered, state-dependent; **not** independent | Supervised learning updates and execution paths implemented; fitted-readiness and full lifecycle acceptance require evidence; historical batch-size sweep recorded |
 | **SGD Linear Regression** | #50 | Ordered single-observation squared-error learning and prediction from learned weights | Adaptive `w` per stream (immutable model config); A/B also carry caller-owned native-f64 state and an independently owned f32 serving snapshot | Transient delta/candidate vectors per update; no persistent model-owned workspace or scratch | Ordered, state-dependent; **not** independent | Implemented and reviewed (original validation 2026-10-17; original slice merged via PR #51; replacement #55 baseline measured/reviewed from an uncommitted cyclic-control correction on base 67d421c; profile continuation #71/#72): ordered learning, output-validating prediction, atomic failures, A/B/C precision profiles, three runnable examples, Check A/B and `SGD-QUALITY800` evidence, and a release benchmark baseline; historical documentation/integration gates remain separate |
+| **Gradient Boosting Regression** | #127 | Bounded historical regression fitting and additive delta-tree prediction `ŷ = F0 + Σ delta_leaf` | None during inference (immutable learned trees); `StateModel` retains the latest prediction only, no online learning; A native `f64`, B checked `f32` snapshot, C strict `f32` | Transient selected-row fit workspace; scalar traversal needs no mutable model-owned prediction scratch; grouped prediction allocates its output vector | Batch fitting on historical selected rows; ordered scalar and grouped prediction (independent at inference) | P5 regression slice implemented and reviewed: bounded all-or-nothing fitting, A/B/C serving, checked A→B conversion, and model-local SXGB v1 artifact restore; local synthetic #131 release evidence, chronological quality evidence (#130), and main-CI status are recorded separately; full production suitability not established |
 
 Two families emerge from the matrix and are the point of the exercise:
 
@@ -80,12 +81,13 @@ Two families emerge from the matrix and are the point of the exercise:
   parallelized as though they were. SGD prediction from frozen weights is
   independent, but its learning updates are not.
 - **Independent at inference** — Linear Regression prediction, Decision Tree
-  prediction, and KNN query. Each observation is computed from immutable model
-  data, so a micro-batch may aggregate or vectorize across observations.
+  prediction, KNN query, and Gradient Boosting scalar and grouped prediction.
+  Each observation is computed from immutable model data; grouped execution may
+  batch work only where the observable order and outputs are preserved.
 
-This spread is why these five algorithms were selected: together they supply
-evidence about state, scratch, and ownership before any of those choices is
-frozen.
+This spread of ordered/stateful learning and inference-independent prediction
+supplies evidence about state, scratch, and ownership before any of those
+choices is frozen.
 
 ## Micro-batch semantics
 
@@ -813,6 +815,51 @@ conclusions. No general speedup is claimed.
 The reference path is retained; optimization and profiling are deferred. This
 run does not establish a CPU profile, a bottleneck identification, or production
 readiness.
+
+### Gradient Boosting Regression (#127)
+
+P5 adds bounded historical regression fitting over additive delta trees,
+learned-result inference, checked Profile A→B conversion, and a model-local
+SXGB v1 artifact. The learned model is immutable during inference; `StateModel`
+retains only the latest prediction and performs no online learning. Profiles are
+A (native `f64` fit and serving), B (checked `f64`→`f32` serving snapshot
+derived from A, caller-controlled replacement, no `f64` serving state), and C
+(strict `f32` fit).
+
+Scalar prediction uses ordered `x <= threshold` traversal and
+`acc = fl_T(acc + delta_leaf)` with no mutable model-owned prediction scratch.
+Scalar and grouped prediction share that per-row order and agree bitwise;
+grouped prediction allocates its result vector and is ordered and all-or-nothing
+(the first failure returns no partial output).
+
+Checked A→B conversion and SXGB v1 restoration are distinct. Conversion narrows
+the initial score, thresholds and leaf deltas under the tree family's `Reject`
+contract, preserves topology, and applies the applicable serving-envelope
+checks (F0 and leaf deltas; thresholds are exempt); on failure it returns no
+candidate and leaves A unchanged. Restoration validates the artifact header
+(magic, version, profile), declared counts, pre-order topology, numerical values
+and the `SHA-256` checksum before returning a candidate; the caller replaces the
+active model only after success.
+
+Fitting is all-or-nothing and bounded by caller-supplied row, feature, node,
+retained-bytes, workspace-bytes and work limits.
+
+Delivery is merged through [PR #133](https://github.com/Skybrique/seqvex/pull/133).
+Numerical/oracle review of the rounded-gain reference is recorded under
+[#129](https://github.com/Skybrique/seqvex/issues/129), and the retrospective
+chronological Sunspots validation under
+[#130](https://github.com/Skybrique/seqvex/issues/130). The accepted #131
+reference-guard and release evidence is at
+[#131 evidence](https://github.com/Skybrique/seqvex/issues/131#issuecomment-7653530565).
+
+The #131 release captures are local, synthetic GB-W1 window-level measurements
+from the reviewed pre-commit executable (one WSL2 host; three sequential timing
+runs and one memory run). They establish workload completion and guard/reference
+agreement, not a statistical distribution, request-level tails, cross-machine
+behavior, or a speedup over other libraries. They are separate from the
+chronological quality evidence in #130 and from main-CI build/test status; none
+of these substitutes for another. Regression only: classification, a universal
+artifact/serialization format, and production tuning are out of scope.
 
 ## Dependency applicability and component comparisons (measured experiment)
 

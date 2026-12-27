@@ -32,6 +32,9 @@ csv = "1.4"
 serde = { version = "=1.0.229", default-features = false, features = ["std", "derive"] }
 tinyvec = { version = "=1.13.3", default-features = false, features = ["alloc"] }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc = "0.2"
+
 [[test]]
 name = "linear_regression"
 path = "src/models/linear/ols/tests/public_contract.rs"

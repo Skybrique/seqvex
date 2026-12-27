@@ -193,6 +193,10 @@ Identify explicitly:
 
 Architecture decisions remain evidence-driven.
 
+During design, planning and implementation, inspect existing components for applicable reuse. Identify what can be reused unchanged, what requires adaptation or extraction, and what genuinely requires a new implementation.
+
+Reviewers should assess unnecessary duplication and unjustified abstraction alongside correctness, compatibility and maintainability. A brief rationale within the existing design, plan or review record is sufficient.
+
 ### Requirements and ownership check before each phase
 
 Before starting or revising design, planning or implementation, re-read the applicable current requirements, governing guidance, accepted decisions and correction findings. Inspect the actual affected definitions and consumers.

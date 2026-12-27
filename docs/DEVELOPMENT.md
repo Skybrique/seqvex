@@ -341,6 +341,22 @@ Revisit locality when a concrete additional consumer emerges. Extract only the m
 
 This principle does not authorize empty scaffolding, additional crates, speculative infrastructure or deferred architecture decisions. Existing reviewed implementations are references, not mandatory templates.
 
+#### Reuse before implementation
+
+Before introducing a new function, helper, utility, component or supporting mechanism, inspect existing implementations within the algorithm, model family and appropriate shared layers.
+
+Prefer reusing an existing implementation when its semantic contract satisfies the requirement. Where a matching responsibility is unnecessarily duplicated, consider consolidating it under the lowest appropriate common owner.
+
+Apply this principle to production code, numerical operations, validation, error handling, resource accounting, execution infrastructure, testing and benchmarking.
+
+When an existing implementation appears applicable but cannot be reused, identify the concrete incompatibility or justification for maintaining a separate implementation. Relevant considerations include mathematical behavior, precision, ownership, failure semantics, performance, dependency direction and independent verification requirements.
+
+Avoid speculative abstractions for hypothetical consumers. Keep unique responsibilities local and extract shared functionality when concrete requirements justify it.
+
+During family-level development and refactoring, identify duplicated responsibilities early. Prefer a single canonical implementation for each genuinely shared contract, with clear ownership and minimal visibility.
+
+Preserve independent correctness references where sharing implementation logic would compromise verification.
+
 #### Ownership considerations
 
 | Component | Ownership consideration |

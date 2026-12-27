@@ -91,3 +91,21 @@ jobs:
             fi
             git diff --check "$BASE_SHA" "$HEAD_SHA"
           fi
+
+  python-synthetic:
+    name: python-synthetic
+    runs-on: ubuntu-latest
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Run isolated Python synthetic suites
+        shell: bash
+        run: |
+          export TMPDIR="$(mktemp -d)"
+          export GB_REV4_GROUP_A_CORRECTION_0003_SYNTHETIC_ROOT="$(mktemp -d)"
+          python3 -B -W always -m unittest -v benches/gb-scaling-pilot/tests/test_evidence.py
+          python3 -B -W always -m unittest -v benches/gb-scaling-pilot/tests/test_pilot.py
+          python3 -B -W always -m unittest -v benches/gb-scaling-pilot/tests/test_profile_parser.py

@@ -53,6 +53,20 @@ const FIXTURE_F32_SHA256: &str = "f815ccc2cd8542edddd19a1d057fb1dea03fd0fcf80925
 const FIXTURE_F64_SHA256: &str = "1c4357e1e1aadc7c4799d6d8cb118b0bd810787dbe3beb647325517926a60f8b";
 const COEFFS: [f32; FEATURES] = [10.0, 5.0, 2.0, 1.0, 0.5, 0.25, 0.125, 0.0625];
 
+// Pilot (W1-W4) scaling controls. The original `timing`/`memory` modes keep
+// their 1<<30 budget; only the pilot modes use the declared 4 GiB-scale budget.
+const PILOT_MAX_WORK: u64 = 4_294_967_296;
+const PILOT_PROBE_ROWS: usize = 512;
+const DEFAULT_PROFILE_FITS: usize = 30;
+const MAX_PILOT_ROWS: usize = 1 << 20;
+
+fn pilot_rows_valid(rows: usize) -> bool {
+    rows >= 2 * RELEASE.min_samples_leaf
+        && rows
+            .checked_add(PILOT_PROBE_ROWS)
+            .is_some_and(|total| total <= MAX_PILOT_ROWS)
+}
+
 #[derive(Clone, Copy)]
 struct Config {
     total_rows: usize,
@@ -862,10 +876,10 @@ fn run_guards(
     println!("gb_guard name=guards status=pass");
 }
 
-fn print_workload(fixture: &Fixture, spec: &GradientBoostingSpec64) {
+fn print_workload(fixture: &Fixture, spec: &GradientBoostingSpec64, workload: &str) {
     let config = &fixture.config;
     println!(
-        "gb_workload workload=GB-W1 evidence_class=compute fixture_kind=periodic-synthetic seed_hex=0x{SEED:016x} seed_dec={SEED_DEC} fixture_f32_sha256={} fixture_f64_sha256={} rows={} train={} probe={} features={} rounds={} max_depth={} max_leaves={} min_samples_leaf={} lambda={:?} gamma={:?} learning_rate={:?} group={} max_predictions={} max_rows={} max_features={} max_total_nodes={} max_retained_bytes={} max_workspace_bytes={} max_work={} node_size_a_bytes={} node_size_bc_bytes={} tree_descriptor_a_bytes={} tree_descriptor_bc_bytes={} model_fixed_a_bytes={} model_fixed_bc_bytes={}",
+        "gb_workload workload={workload} evidence_class=compute fixture_kind=periodic-synthetic seed_hex=0x{SEED:016x} seed_dec={SEED_DEC} fixture_f32_sha256={} fixture_f64_sha256={} rows={} train={} probe={} features={} rounds={} max_depth={} max_leaves={} min_samples_leaf={} lambda={:?} gamma={:?} learning_rate={:?} group={} max_predictions={} max_rows={} max_features={} max_total_nodes={} max_retained_bytes={} max_workspace_bytes={} max_work={} node_size_a_bytes={} node_size_bc_bytes={} tree_descriptor_a_bytes={} tree_descriptor_bc_bytes={} model_fixed_a_bytes={} model_fixed_bc_bytes={}",
         fixture.f32_hash,
         fixture.f64_hash,
         config.total_rows,
@@ -1013,7 +1027,7 @@ fn run_timing() {
     let spec32 = spec32(&RELEASE);
     let (a, b, c) = build_guarded_models(&fixture, &spec64, &spec32, true);
     run_guards(&fixture, &a, &b, &c);
-    print_workload(&fixture, &spec64);
+    print_workload(&fixture, &spec64, "GB-W1");
 
     let rows = fixture.config.train_rows;
     let rounds = fixture.config.rounds;
@@ -1138,7 +1152,7 @@ fn run_memory() {
         run_guards(&fixture, &a, &b, &c);
     }
     let fixture_baseline = common::live_bytes();
-    print_workload(&fixture, &spec64);
+    print_workload(&fixture, &spec64, "GB-W1");
 
     // A isolated fit.
     common::reset_peak();
@@ -1273,6 +1287,670 @@ fn run_memory() {
     );
 }
 
+fn config_for_rows(rows: usize) -> Config {
+    let probe_rows = PILOT_PROBE_ROWS;
+    let total_rows = rows.checked_add(probe_rows).expect("pilot row overflow");
+    assert!(
+        rows >= 2 * RELEASE.min_samples_leaf,
+        "pilot rows below 2*min_samples_leaf"
+    );
+    assert!(
+        total_rows <= MAX_PILOT_ROWS,
+        "pilot total rows exceed MAX_PILOT_ROWS"
+    );
+    Config {
+        total_rows,
+        train_rows: rows,
+        probe_rows,
+        ..RELEASE
+    }
+}
+
+fn pilot_spec64(config: &Config) -> GradientBoostingSpec64 {
+    let mut spec = spec64(config);
+    spec.limits.max_work = PILOT_MAX_WORK;
+    spec
+}
+
+fn pilot_spec32(config: &Config) -> GradientBoostingSpec32 {
+    let mut spec = spec32(config);
+    spec.limits.max_work = PILOT_MAX_WORK;
+    spec
+}
+
+fn snapshot_c_nodes(model: &GradientBoosting) -> Vec<Vec<NodeBits>> {
+    model
+        .trees()
+        .iter()
+        .map(|tree| {
+            tree.nodes()
+                .iter()
+                .map(|node| match node {
+                    DecisionTreeNode::Split {
+                        feature_index,
+                        threshold,
+                        left,
+                        right,
+                    } => NodeBits::Split {
+                        feature_index: *feature_index,
+                        threshold_bits: u64::from(threshold.to_bits()),
+                        left: *left,
+                        right: *right,
+                    },
+                    DecisionTreeNode::Leaf { value } => NodeBits::Leaf {
+                        value_bits: u64::from(value.to_bits()),
+                    },
+                })
+                .collect()
+        })
+        .collect()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct CState {
+    f0_bits: u64,
+    nodes: Vec<Vec<NodeBits>>,
+    predictions: Vec<u32>,
+}
+
+fn snapshot_c(model: &GradientBoosting, probes: &[Observation<Vector>]) -> CState {
+    CState {
+        f0_bits: u64::from(model.initial_score().to_bits()),
+        nodes: snapshot_c_nodes(model),
+        predictions: scalar_32(model, probes)
+            .iter()
+            .map(|value| value.to_bits())
+            .collect(),
+    }
+}
+
+fn pilot_point_name(rows: usize) -> &'static str {
+    match rows {
+        1_536 => "W1",
+        6_144 => "W2",
+        24_576 => "W3",
+        49_152 => "W4",
+        _ => "custom",
+    }
+}
+
+fn pilot_workload_label(rows: usize) -> &'static str {
+    match rows {
+        1_536 => "GB-W1",
+        6_144 => "GB-W2",
+        24_576 => "GB-W3",
+        49_152 => "GB-W4",
+        _ => "GB-custom",
+    }
+}
+
+fn run_fit(rows: usize, profile: char, dry_run: bool) {
+    let config = config_for_rows(rows);
+    let fixture = Fixture::new(config);
+    let fixture_check = Fixture::new(config);
+    assert_eq!(
+        fixture.f32_hash, fixture_check.f32_hash,
+        "fixture determinism f32"
+    );
+    assert_eq!(
+        fixture.f64_hash, fixture_check.f64_hash,
+        "fixture determinism f64"
+    );
+    drop(fixture_check);
+    assert_fixture(&fixture, rows == RELEASE.train_rows);
+    let spec64 = pilot_spec64(&config);
+    let spec32 = pilot_spec32(&config);
+    let workload_label = pilot_workload_label(rows);
+    print_workload(&fixture, &spec64, workload_label);
+    let config_matches_release = rows == RELEASE.train_rows;
+    println!(
+        "gb_verify mode=fit point={} workload={workload_label} rows={} train={rows} probe={} profile={profile} max_work={PILOT_MAX_WORK} config_matches_release={config_matches_release} fixture_f32_sha256={} fixture_f64_sha256={} dry_run={dry_run}",
+        pilot_point_name(rows),
+        config.total_rows,
+        config.probe_rows,
+        fixture.f32_hash,
+        fixture.f64_hash
+    );
+    if dry_run {
+        return;
+    }
+    match profile {
+        'A' => {
+            let model = fit_a(&fixture, &spec64);
+            assert_fit_a(&model, &fixture.config);
+            assert_serving_a(&model, &fixture.probe64, fixture.config.group);
+            drop(model);
+            measure_fit(
+                "A",
+                rows,
+                config.rounds,
+                size_of::<DecisionTreeNode64>(),
+                size_of::<DecisionTree64>(),
+                size_of::<GradientBoosting64>(),
+                || fit_a(&fixture, &spec64),
+                |model| {
+                    let (nodes, _, _) = node_counts_64(model);
+                    (nodes, model.retained_bytes())
+                },
+            );
+        }
+        'C' => {
+            let model = fit_c(&fixture, &spec32);
+            assert_fit_c(&model, &fixture.config);
+            assert_serving_32(&model, &fixture.probe32, fixture.config.group, "C");
+            drop(model);
+            measure_fit(
+                "C",
+                rows,
+                config.rounds,
+                size_of::<DecisionTreeNode>(),
+                size_of::<DecisionTree>(),
+                size_of::<GradientBoosting>(),
+                || fit_c(&fixture, &spec32),
+                |model| {
+                    let (nodes, _, _) = node_counts_32(model);
+                    (nodes, model.retained_bytes())
+                },
+            );
+        }
+        _ => unreachable!(),
+    }
+}
+
+fn run_mem_fit(rows: usize, profile: char, dry_run: bool) {
+    let empty_baseline = common::live_bytes();
+    let config = config_for_rows(rows);
+    let fixture = Fixture::new(config);
+    assert_fixture(&fixture, rows == RELEASE.train_rows);
+    let spec64 = pilot_spec64(&config);
+    let spec32 = pilot_spec32(&config);
+    let workload_label = pilot_workload_label(rows);
+    print_workload(&fixture, &spec64, workload_label);
+    let config_matches_release = rows == RELEASE.train_rows;
+    println!(
+        "gb_verify mode=mem-fit point={} workload={workload_label} rows={} train={rows} probe={} profile={profile} max_work={PILOT_MAX_WORK} config_matches_release={config_matches_release} dry_run={dry_run}",
+        pilot_point_name(rows),
+        config.total_rows,
+        config.probe_rows
+    );
+    if dry_run {
+        return;
+    }
+
+    match profile {
+        'A' => {
+            let guard = fit_a(&fixture, &spec64);
+            assert_fit_a(&guard, &fixture.config);
+            assert_serving_a(&guard, &fixture.probe64, fixture.config.group);
+            drop(guard);
+        }
+        'C' => {
+            let guard = fit_c(&fixture, &spec32);
+            assert_fit_c(&guard, &fixture.config);
+            assert_serving_32(&guard, &fixture.probe32, fixture.config.group, "C");
+            drop(guard);
+        }
+        _ => unreachable!(),
+    }
+
+    let fixture_baseline = common::live_bytes();
+    common::reset_peak();
+    let start_live = common::live_bytes();
+    let (peak_abs, nodes, retained) = match profile {
+        'A' => {
+            let model = fit_a(&fixture, &spec64);
+            let peak = common::peak_bytes();
+            let (nodes, _, _) = node_counts_64(&model);
+            let retained = model.retained_bytes();
+            drop(model);
+            (peak, nodes, retained)
+        }
+        'C' => {
+            let model = fit_c(&fixture, &spec32);
+            let peak = common::peak_bytes();
+            let (nodes, _, _) = node_counts_32(&model);
+            let retained = model.retained_bytes();
+            drop(model);
+            (peak, nodes, retained)
+        }
+        _ => unreachable!(),
+    };
+    let after_drop = common::live_bytes();
+    let profile_str = profile.to_string();
+    let case = if profile == 'A' {
+        "a_isolated_fit"
+    } else {
+        "c_isolated_fit"
+    };
+    print_memory_line(
+        case,
+        &profile_str,
+        empty_baseline,
+        fixture_baseline,
+        start_live,
+        peak_abs,
+        after_drop,
+        retained,
+        nodes,
+    );
+
+    let (per_row, node_size) = if profile == 'A' {
+        (112usize, size_of::<DecisionTreeNode64>())
+    } else {
+        (84usize, size_of::<DecisionTreeNode>())
+    };
+    let workspace = per_row * rows;
+    let node_storage = nodes * node_size;
+    println!(
+        "gb_workspace_estimate profile={profile} rows={rows} per_row_bytes={per_row} workspace_estimate_bytes={workspace} node_size_bytes={node_size} node_storage_estimate_bytes={node_storage} logical_estimate_bytes={} logical_retained_bytes={retained}",
+        workspace + node_storage
+    );
+}
+
+#[cfg(target_os = "linux")]
+fn mono_ns() -> Result<u64, String> {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `ts` is a valid initialized timespec pointer; CLOCK_MONOTONIC is a
+    // valid clock id; clock_gettime writes a valid timespec on rc == 0.
+    let rc = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+    if rc != 0 {
+        return Err(format!("clock_gettime(CLOCK_MONOTONIC) failed rc={rc}"));
+    }
+    if ts.tv_sec < 0 || ts.tv_nsec < 0 || ts.tv_nsec >= 1_000_000_000 {
+        return Err("clock_gettime returned invalid timespec".to_string());
+    }
+    let sec = u64::try_from(ts.tv_sec).map_err(|_| "timespec sec out of range".to_string())?;
+    let nsec = u64::try_from(ts.tv_nsec).map_err(|_| "timespec nsec out of range".to_string())?;
+    sec.checked_mul(1_000_000_000)
+        .and_then(|base| base.checked_add(nsec))
+        .ok_or_else(|| "monotonic nanoseconds overflow".to_string())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn mono_ns() -> Result<u64, String> {
+    Err("absolute CLOCK_MONOTONIC profiling clock is Linux-only".to_string())
+}
+
+#[cfg(target_os = "linux")]
+fn current_tid() -> Result<u64, String> {
+    // SAFETY: SYS_gettid takes no pointer arguments, cannot fault, and returns
+    // the calling thread's kernel id (> 0 on success).
+    let raw = unsafe { libc::syscall(libc::SYS_gettid) };
+    if raw <= 0 {
+        return Err(format!("gettid failed value={raw}"));
+    }
+    u64::try_from(raw).map_err(|_| "gettid out of range".to_string())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn current_tid() -> Result<u64, String> {
+    Err("fit TID profiling marker is Linux-only".to_string())
+}
+
+fn require_mono_ns() -> u64 {
+    match mono_ns() {
+        Ok(value) => value,
+        Err(err) => {
+            eprintln!("profile requires Linux CLOCK_MONOTONIC: {err}");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn require_current_tid() -> u64 {
+    match current_tid() {
+        Ok(value) => value,
+        Err(err) => {
+            eprintln!("profile requires Linux thread id: {err}");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn flush_stdout() {
+    use std::io::Write as _;
+    let _ = std::io::stdout().flush();
+}
+
+const V2_LONG_CONTROL_NS: u64 = 200_000_000;
+
+// V2 validation-only long-control sentinels. Reachable only through the
+// benchmark-only `profile-validate` mode; never called by release profile runs.
+#[unsafe(no_mangle)]
+#[inline(never)]
+pub extern "C" fn gb_profile_v2_sentinel_positive(duration_ns: u64) -> u64 {
+    let start = match mono_ns() {
+        Ok(value) => value,
+        Err(_) => return 0,
+    };
+    let deadline = start.saturating_add(duration_ns);
+    let mut acc = 0x9e3779b97f4a7c15_u64;
+    while let Ok(now) = mono_ns() {
+        if now >= deadline {
+            break;
+        }
+        acc = black_box(
+            acc.wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407),
+        );
+    }
+    black_box(acc)
+}
+
+#[unsafe(no_mangle)]
+#[inline(never)]
+pub extern "C" fn gb_profile_v2_sentinel_negative(duration_ns: u64) -> u64 {
+    let start = match mono_ns() {
+        Ok(value) => value,
+        Err(_) => return 0,
+    };
+    let deadline = start.saturating_add(duration_ns);
+    let mut acc = 0xd1b54a32d192ed03_u64;
+    while let Ok(now) = mono_ns() {
+        if now >= deadline {
+            break;
+        }
+        acc = black_box(
+            acc.wrapping_mul(2862933555777941757)
+                .wrapping_add(3037000493),
+        );
+    }
+    black_box(acc)
+}
+
+fn run_profile(rows: usize, profile: char, fits: usize, dry_run: bool) {
+    let process_start = Instant::now();
+    let process_start_mono_ns = require_mono_ns();
+    let pid = u64::from(std::process::id());
+    let tid = require_current_tid();
+    let config = config_for_rows(rows);
+    let fixture = Fixture::new(config);
+    assert_fixture(&fixture, rows == RELEASE.train_rows);
+    let spec64 = pilot_spec64(&config);
+    let spec32 = pilot_spec32(&config);
+    let workload_label = pilot_workload_label(rows);
+    print_workload(&fixture, &spec64, workload_label);
+    let config_matches_release = rows == RELEASE.train_rows;
+    println!(
+        "gb_verify mode=profile point={} workload={workload_label} rows={} train={rows} probe={} profile={profile} fits={fits} max_work={PILOT_MAX_WORK} config_matches_release={config_matches_release} dry_run={dry_run}",
+        pilot_point_name(rows),
+        config.total_rows,
+        config.probe_rows
+    );
+    if dry_run {
+        println!("gb_profile_begin rows={rows} profile={profile} fits=0 dry_run=1 clock_ns=0");
+        println!("gb_profile_end rows={rows} profile={profile} fits=0 dry_run=1 clock_ns=0");
+        return;
+    }
+    let setup_done = require_mono_ns();
+    println!(
+        "gb_profile_window name=setup rows={rows} profile={profile} begin_mono_ns={process_start_mono_ns} end_mono_ns={setup_done}"
+    );
+    println!("gb_profile_phase name=setup_done rows={rows} profile={profile} mono_ns={setup_done}");
+    flush_stdout();
+
+    let guard_begin = require_mono_ns();
+    match profile {
+        'A' => {
+            let guard = fit_a(&fixture, &spec64);
+            assert_fit_a(&guard, &fixture.config);
+            assert_serving_a(&guard, &fixture.probe64, fixture.config.group);
+            drop(guard);
+        }
+        'C' => {
+            let guard = fit_c(&fixture, &spec32);
+            assert_fit_c(&guard, &fixture.config);
+            assert_serving_32(&guard, &fixture.probe32, fixture.config.group, "C");
+            drop(guard);
+        }
+        _ => unreachable!(),
+    }
+    let guards_done = require_mono_ns();
+    println!(
+        "gb_profile_window name=guard rows={rows} profile={profile} begin_mono_ns={guard_begin} end_mono_ns={guards_done}"
+    );
+    println!(
+        "gb_profile_phase name=guards_done rows={rows} profile={profile} mono_ns={guards_done}"
+    );
+    flush_stdout();
+
+    let warmup_begin = require_mono_ns();
+    for _ in 0..WARM_UPS {
+        match profile {
+            'A' => drop(black_box(fit_a(&fixture, &spec64))),
+            'C' => drop(black_box(fit_c(&fixture, &spec32))),
+            _ => unreachable!(),
+        }
+    }
+    let warmups_done = require_mono_ns();
+    println!(
+        "gb_profile_window name=warmup rows={rows} profile={profile} begin_mono_ns={warmup_begin} end_mono_ns={warmups_done}"
+    );
+    println!(
+        "gb_profile_phase name=warmups_done rows={rows} profile={profile} mono_ns={warmups_done}"
+    );
+
+    let begin_rel = process_start.elapsed().as_nanos();
+    let begin_abs = require_mono_ns();
+    println!(
+        "gb_profile_begin rows={rows} profile={profile} fits={fits} clock_ns={begin_rel} pid={pid} tid={tid} process_start_mono_ns={process_start_mono_ns} mono_ns={begin_abs}"
+    );
+    flush_stdout();
+    for fit_index in 0..fits {
+        let fit_begin_rel = process_start.elapsed().as_nanos();
+        println!(
+            "gb_profile_fit_begin rows={rows} profile={profile} fit={fit_index} pid={pid} tid={tid} clock_ns={fit_begin_rel}"
+        );
+        flush_stdout();
+        let t_begin = require_mono_ns();
+        match profile {
+            'A' => {
+                let model = fit_a(&fixture, &spec64);
+                let t_end = require_mono_ns();
+                let fit_end_rel = process_start.elapsed().as_nanos();
+                println!(
+                    "gb_profile_fit_end rows={rows} profile={profile} fit={fit_index} pid={pid} tid={tid} clock_ns={fit_end_rel} mono_begin_ns={t_begin} mono_end_ns={t_end}"
+                );
+                flush_stdout();
+                let drop_begin = require_mono_ns();
+                drop(black_box(model));
+                let drop_end = require_mono_ns();
+                println!(
+                    "gb_profile_window name=drop rows={rows} profile={profile} fit={fit_index} begin_mono_ns={drop_begin} end_mono_ns={drop_end}"
+                );
+                flush_stdout();
+            }
+            'C' => {
+                let model = fit_c(&fixture, &spec32);
+                let t_end = require_mono_ns();
+                let fit_end_rel = process_start.elapsed().as_nanos();
+                println!(
+                    "gb_profile_fit_end rows={rows} profile={profile} fit={fit_index} pid={pid} tid={tid} clock_ns={fit_end_rel} mono_begin_ns={t_begin} mono_end_ns={t_end}"
+                );
+                flush_stdout();
+                let drop_begin = require_mono_ns();
+                drop(black_box(model));
+                let drop_end = require_mono_ns();
+                println!(
+                    "gb_profile_window name=drop rows={rows} profile={profile} fit={fit_index} begin_mono_ns={drop_begin} end_mono_ns={drop_end}"
+                );
+                flush_stdout();
+            }
+            _ => unreachable!(),
+        }
+    }
+    let end_abs = require_mono_ns();
+    let end_rel = process_start.elapsed().as_nanos();
+    println!(
+        "gb_profile_end rows={rows} profile={profile} fits={fits} clock_ns={end_rel} pid={pid} tid={tid} mono_ns={end_abs}"
+    );
+    flush_stdout();
+}
+
+fn run_profile_validate(rows: usize, profile: char, dry_run: bool) {
+    let process_start = Instant::now();
+    let process_start_mono_ns = require_mono_ns();
+    let pid = u64::from(std::process::id());
+    let tid = require_current_tid();
+    let config = config_for_rows(rows);
+    let fixture = Fixture::new(config);
+    assert_fixture(&fixture, rows == RELEASE.train_rows);
+    let spec64 = pilot_spec64(&config);
+    let spec32 = pilot_spec32(&config);
+    let workload_label = pilot_workload_label(rows);
+    print_workload(&fixture, &spec64, workload_label);
+    let config_matches_release = rows == RELEASE.train_rows;
+    println!(
+        "gb_verify mode=profile-validate point={} workload={workload_label} rows={} train={rows} probe={} profile={profile} fits=1 max_work={PILOT_MAX_WORK} config_matches_release={config_matches_release} dry_run={dry_run}",
+        pilot_point_name(rows),
+        config.total_rows,
+        config.probe_rows
+    );
+    if dry_run {
+        println!("gb_profile_begin rows={rows} profile={profile} fits=0 dry_run=1 clock_ns=0");
+        println!("gb_profile_end rows={rows} profile={profile} fits=0 dry_run=1 clock_ns=0");
+        return;
+    }
+    let setup_done = require_mono_ns();
+    println!(
+        "gb_profile_window name=setup rows={rows} profile={profile} begin_mono_ns={process_start_mono_ns} end_mono_ns={setup_done}"
+    );
+    println!("gb_profile_phase name=setup_done rows={rows} profile={profile} mono_ns={setup_done}");
+    flush_stdout();
+
+    let guard_begin = require_mono_ns();
+    match profile {
+        'A' => {
+            let guard = fit_a(&fixture, &spec64);
+            assert_fit_a(&guard, &fixture.config);
+            assert_serving_a(&guard, &fixture.probe64, fixture.config.group);
+            drop(guard);
+        }
+        'C' => {
+            let guard = fit_c(&fixture, &spec32);
+            assert_fit_c(&guard, &fixture.config);
+            assert_serving_32(&guard, &fixture.probe32, fixture.config.group, "C");
+            drop(guard);
+        }
+        _ => unreachable!(),
+    }
+    let guards_done = require_mono_ns();
+    println!(
+        "gb_profile_window name=guard rows={rows} profile={profile} begin_mono_ns={guard_begin} end_mono_ns={guards_done}"
+    );
+    println!(
+        "gb_profile_phase name=guards_done rows={rows} profile={profile} mono_ns={guards_done}"
+    );
+    flush_stdout();
+
+    let warmup_begin = require_mono_ns();
+    for _ in 0..WARM_UPS {
+        match profile {
+            'A' => drop(black_box(fit_a(&fixture, &spec64))),
+            'C' => drop(black_box(fit_c(&fixture, &spec32))),
+            _ => unreachable!(),
+        }
+    }
+    let warmups_done = require_mono_ns();
+    println!(
+        "gb_profile_window name=warmup rows={rows} profile={profile} begin_mono_ns={warmup_begin} end_mono_ns={warmups_done}"
+    );
+    println!(
+        "gb_profile_phase name=warmups_done rows={rows} profile={profile} mono_ns={warmups_done}"
+    );
+
+    let begin_rel = process_start.elapsed().as_nanos();
+    let begin_abs = require_mono_ns();
+    println!(
+        "gb_profile_begin rows={rows} profile={profile} fits=1 clock_ns={begin_rel} pid={pid} tid={tid} process_start_mono_ns={process_start_mono_ns} mono_ns={begin_abs}"
+    );
+    flush_stdout();
+    let fit_begin_rel = process_start.elapsed().as_nanos();
+    println!(
+        "gb_profile_fit_begin rows={rows} profile={profile} fit=0 pid={pid} tid={tid} clock_ns={fit_begin_rel}"
+    );
+    flush_stdout();
+    let t_begin = require_mono_ns();
+    let positive_value = gb_profile_v2_sentinel_positive(V2_LONG_CONTROL_NS);
+    black_box(positive_value);
+    let t_end = require_mono_ns();
+    let fit_end_rel = process_start.elapsed().as_nanos();
+    println!(
+        "gb_profile_fit_end rows={rows} profile={profile} fit=0 pid={pid} tid={tid} clock_ns={fit_end_rel} mono_begin_ns={t_begin} mono_end_ns={t_end}"
+    );
+    flush_stdout();
+    let negative_begin = require_mono_ns();
+    let negative_value = gb_profile_v2_sentinel_negative(V2_LONG_CONTROL_NS);
+    black_box(negative_value);
+    let negative_end = require_mono_ns();
+    println!(
+        "gb_profile_window name=v2_negative rows={rows} profile={profile} begin_mono_ns={negative_begin} end_mono_ns={negative_end}"
+    );
+    flush_stdout();
+    let end_abs = require_mono_ns();
+    let end_rel = process_start.elapsed().as_nanos();
+    println!(
+        "gb_profile_end rows={rows} profile={profile} fits=1 clock_ns={end_rel} pid={pid} tid={tid} mono_ns={end_abs}"
+    );
+    flush_stdout();
+}
+
+fn run_replay(rows: usize, profile: char, dry_run: bool) {
+    let config = config_for_rows(rows);
+    let fixture = Fixture::new(config);
+    assert_fixture(&fixture, rows == RELEASE.train_rows);
+    let spec64 = pilot_spec64(&config);
+    let spec32 = pilot_spec32(&config);
+    let workload_label = pilot_workload_label(rows);
+    print_workload(&fixture, &spec64, workload_label);
+    let config_matches_release = rows == RELEASE.train_rows;
+    println!(
+        "gb_verify mode=replay point={} workload={workload_label} rows={} train={rows} probe={} profile={profile} max_work={PILOT_MAX_WORK} config_matches_release={config_matches_release} dry_run={dry_run}",
+        pilot_point_name(rows),
+        config.total_rows,
+        config.probe_rows
+    );
+    if dry_run {
+        return;
+    }
+    match profile {
+        'A' => {
+            let first = fit_a(&fixture, &spec64);
+            let second = fit_a(&fixture, &spec64);
+            assert_eq!(
+                snapshot_a(&first, &fixture.probe64),
+                snapshot_a(&second, &fixture.probe64),
+                "A replay bitwise mismatch"
+            );
+            drop(first);
+            drop(second);
+            println!(
+                "gb_replay profile=A point={} rows={rows} status=pass",
+                pilot_point_name(rows)
+            );
+        }
+        'C' => {
+            let first = fit_c(&fixture, &spec32);
+            let second = fit_c(&fixture, &spec32);
+            assert_eq!(
+                snapshot_c(&first, &fixture.probe32),
+                snapshot_c(&second, &fixture.probe32),
+                "C replay bitwise mismatch"
+            );
+            drop(first);
+            drop(second);
+            println!(
+                "gb_replay profile=C point={} rows={rows} status=pass",
+                pilot_point_name(rows)
+            );
+        }
+        _ => unreachable!(),
+    }
+}
+
 fn run_debug_smoke() {
     let fixture = Fixture::new(DEBUG);
     let spec64 = spec64(&DEBUG);
@@ -1291,27 +1969,105 @@ fn run_debug_smoke() {
         fixture.config.min_samples_leaf,
         fixture.config.group,
     );
+    #[cfg(target_os = "linux")]
+    {
+        let t0 = mono_ns().expect("debug smoke CLOCK_MONOTONIC t0");
+        let t1 = mono_ns().expect("debug smoke CLOCK_MONOTONIC t1");
+        let pid = u64::from(std::process::id());
+        let tid = current_tid().expect("debug smoke gettid");
+        assert!(t1 >= t0, "debug smoke CLOCK_MONOTONIC moved backwards");
+        assert!(pid > 0 && tid > 0, "debug smoke invalid pid/tid");
+        println!("gb_debug_smoke_clock mono_ns={t1} pid={pid} tid={tid}");
+    }
 }
 
 fn usage() -> ! {
-    eprintln!("usage: gradient_boosting timing|memory");
+    eprintln!(
+        "usage: gradient_boosting timing|memory\n       gradient_boosting fit|mem-fit|replay --rows <N> --profile <A|C> [--dry-run]\n       gradient_boosting profile --rows <N> --profile <A|C> [--fits <K>] [--dry-run]\n       gradient_boosting profile-validate --rows <N> --profile <A|C> [--dry-run]"
+    );
     std::process::exit(2);
 }
 
 fn main() {
     if cfg!(debug_assertions) {
+        // Guard-only smoke; runs before argument parsing and is not pilot CLI coverage.
         run_debug_smoke();
         return;
     }
 
-    let mut args = std::env::args().skip(1);
-    let mode = args.next();
-    if args.next().is_some() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let Some(mode) = args.first().map(String::as_str) else {
         usage();
-    }
-    match mode.as_deref() {
-        Some("timing") => run_timing(),
-        Some("memory") => run_memory(),
+    };
+    match mode {
+        "timing" | "memory" => {
+            if args.len() != 1 {
+                usage();
+            }
+            if mode == "timing" {
+                run_timing();
+            } else {
+                run_memory();
+            }
+        }
+        "fit" | "mem-fit" | "profile" | "profile-validate" | "replay" => {
+            let mut rows: Option<usize> = None;
+            let mut profile: Option<char> = None;
+            let mut fits: usize = DEFAULT_PROFILE_FITS;
+            let mut fits_seen = false;
+            let mut dry_run = false;
+            let mut index = 1;
+            while index < args.len() {
+                match args[index].as_str() {
+                    "--rows" => {
+                        index += 1;
+                        let value = args.get(index).unwrap_or_else(|| usage());
+                        let parsed: usize = value.parse().unwrap_or_else(|_| usage());
+                        if !pilot_rows_valid(parsed) {
+                            usage();
+                        }
+                        rows = Some(parsed);
+                    }
+                    "--profile" => {
+                        index += 1;
+                        let value = args
+                            .get(index)
+                            .map(String::as_str)
+                            .unwrap_or_else(|| usage());
+                        profile = Some(match value {
+                            "A" | "a" => 'A',
+                            "C" | "c" => 'C',
+                            _ => usage(),
+                        });
+                    }
+                    "--fits" => {
+                        index += 1;
+                        let value = args.get(index).unwrap_or_else(|| usage());
+                        fits = value.parse().unwrap_or_else(|_| usage());
+                        fits_seen = true;
+                        if fits == 0 {
+                            usage();
+                        }
+                    }
+                    "--dry-run" | "--validate" => dry_run = true,
+                    _ => usage(),
+                }
+                index += 1;
+            }
+            if fits_seen && mode != "profile" {
+                usage();
+            }
+            let rows = rows.unwrap_or_else(|| usage());
+            let profile = profile.unwrap_or_else(|| usage());
+            match mode {
+                "fit" => run_fit(rows, profile, dry_run),
+                "mem-fit" => run_mem_fit(rows, profile, dry_run),
+                "profile" => run_profile(rows, profile, fits, dry_run),
+                "profile-validate" => run_profile_validate(rows, profile, dry_run),
+                "replay" => run_replay(rows, profile, dry_run),
+                _ => unreachable!(),
+            }
+        }
         _ => usage(),
     }
 }

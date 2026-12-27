@@ -172,6 +172,23 @@ evidence directory must be absent or empty; `mktemp -d` gives a fresh parent.
 The benchmark command is compile-only; timed execution and memory measurement
 require their separate release gate.
 
+Benchmark harness CLI behavior (release builds): legacy `timing` and `memory`
+accept no options; `fit`, `mem-fit` and `replay` accept `--rows N --profile
+A|C [--dry-run]`; `profile` additionally accepts `--fits K` (default 30); and
+`profile-validate` runs the V2 sentinel path. Row counts require `N >= 8` and
+`N + 512 <= 1048576` (enforced by the CLI check and mode configuration). The
+legacy alias `--validate` is accepted identically to `--dry-run` for all five
+pilot modes and is not a separate validation mode. Missing, unknown or malformed
+arguments print usage and exit 2; unlike the stricter pilot CLI, repeated
+option flags are accepted with the last value winning. Successful debug builds
+ignore CLI arguments and emit `gb_debug_smoke ...`; on Linux they additionally
+emit `gb_debug_smoke_clock ...`. Use a release bench build for the CLI. Dry runs
+emit workload/guard/verify markers and no `gb_fit_window` or `gb_mem`
+measurement lines. `profile`, `profile-validate` and `replay` are implemented
+and synthetically tested but operationally deferred/unqualified. Full pilot CLI
+and evidence rules are documented in the
+[pilot README](../../../../benches/gb-scaling-pilot/README.md).
+
 ## Observed-data evidence
 
 The retrospective sunspots harness is a chronological validation workflow on a
@@ -184,10 +201,38 @@ or large-row claim.
 
 ## Measured evidence
 
-No release timing or memory measurement is claimed in this document. The P5
-benchmark target is compile-reviewed under #131; any timed measurement must be
-run and recorded behind the repository's separate benchmark gate with its
-revision, toolchain, machine, and raw evidence.
+No production learning-algorithm change, release timing guarantee, numerical
+memory ceiling, asymptotic-complexity proof or Histogram Boosting design claim
+is made. Separately authorized Seqvex #139 evidence accepted prefix-42 as
+terminal diagnostic benchmark evidence: legacy compatibility cells 01-02,
+periodic timing cells 03-26 (W1 A, W2 A and W2 C unstable under the methodology
+instability rule; exploratory slopes are unsuitable for design decisions), and
+periodic memory cells 27-42 (two identical repetitions per point; RSS
+unavailable; W1-W4 fixture/start baselines 345911/1101623/4124472/8154936 bytes;
+A/C incremental fit peaks 269895/209327, 811351/616431, 2887975/2174575 and
+5641687/4239791 bytes; A-to-C reductions 22.44%-24.85%; per-training-row
+incremental memory declines over W1-W4). The accepted evidence includes the
+cell 29 pre-evidence invocation exception and disclosed cell 27/28
+retrospective limitations, and records no measured cells 43-50. No further
+benchmark execution is authorized; profiling, replay (cells 43-50),
+host/attribution qualification and representative split-search attribution are
+deferred/unqualified. Prefix-42 measurements remain attributed to the original
+measured candidate (`harness f0eccccf21d5f1d1fb9679cfc39a5d372c2ff9c71839ec092b56fdab0d9e2729`,
+executable `d7cf6a622812fadf12557fcefd5b42cdc63416f569215de32c997b64aa18fa4f`).
+The repository delivery harness
+`37c95543e977c592641c55c38a5b76249eb808e2dd4b986902bdcadb1f9c08ce`
+differs from the archived measured harness only by rustfmt layout and two
+equivalent `while let` sentinel-loop rewrites, and its rebuilt executable is
+`282e6bb6e968d2d7fdd25e96b2d2bfe2315f4e874eda4c41877f0bd385b003fe`;
+A/C `fit`/`mem-fit` dry-run outputs matched prior verification without claiming
+binary identity or measured-mode equivalence. Accepted raw/consolidated
+evidence and the local delivery clarification (`24f70c6f…`) and harness
+correction (`6a2eed10…`, hunk clarification `c769f3f3…`) manifests live only in
+ignored `target/` roots and are absent from a clean clone; see the pilot README
+for detailed provenance and external-record prerequisites. The P5
+representative benchmark target remains separate, and any new measurement
+requires its own authorization, revision/toolchain/machine binding and raw
+evidence.
 
 **References:**
 

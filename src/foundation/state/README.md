@@ -12,18 +12,51 @@ transitions, and failure atomicity.
 - `StateModel` — the transition contract: current valid state + observation →
   candidate next state, or a classified failure.
 - Single-observation execution (`process_one`).
-- Reference ordered-fold execution (`process_batch`): unbounded and
-  stop-on-first-failure. This is **not** a bounded micro-batch strategy; a
-  bounded micro-batch is introduced per algorithm (`docs/ML_VERTICAL_SLICES.md`).
-- Streaming execution with failure preservation (`process_stream`).
-- Explicit continuation reporting (`process_stream_continuing`).
+- `process_batch` performs a strict ordered fold. It imposes no
+  micro-batch size limit. Callers supply the input bounds.
+  Algorithm-specific bounded grouping follows the
+  [execution semantics](../../../ARCHITECTURE.md#63-optional-bounded-micro-batching).
+- `process_stream` stops at the first model failure or counter
+  overflow and preserves the committed prefix.
+- `process_stream_continuing` reports individual model failures
+  through the supplied callback. Failed updates do not commit.
+  Later successful observations may commit. Counter overflow
+  stops processing.
 
 ## Relationship to Seqvex
 
-State is first-class. A failed update must never silently commit invalid or
-partial state, and the last committed valid state must remain usable for
-subsequent observations. See `docs/DEVELOPMENT.md` §3.3/§10 and
-`docs/FAILURE_AND_RECOVERY.md`.
+A successful `StateModel::update` produces a candidate next
+state. The foundation `process_one` returns that candidate
+to the caller, who decides whether to commit it. Ordered folds
+and state-owning executors commit successful transitions
+within their execution paths.
+A failed transition leaves the previous valid state intact.
+Earlier successful updates remain committed when a strict
+ordered fold stops.
+
+Where exposed, progress is scoped to a single invocation.
+Single-observation APIs and successful strict folds do not return
+a progress record. `attempted` counts
+observations submitted to the transition, `committed` counts
+successful updates and `failed` is their difference. Model
+failure positions are zero-based within the invocation.
+Counter capacity is checked before another observation is
+pulled.
+
+Foundation batch and stream failure results carry the committed
+state, progress and cause. An executor retains its committed
+state and reports progress and cause through its stream failure
+result. A failed `StreamingExecutor::process_one` returns the
+model error directly.
+
+Callers must account for committed progress when deciding
+whether and where to resume. These APIs do not provide
+automatic rollback of earlier successful updates, durable
+checkpointing or external publication guarantees.
+
+See [state and failure semantics](../../../docs/DEVELOPMENT.md#6-state-and-failure-semantics),
+[state integrity](../../../docs/FAILURE_AND_RECOVERY.md#7-state-integrity)
+and [streaming after failure](../../../docs/FAILURE_AND_RECOVERY.md#9-streaming-semantics-after-failure).
 
 ## Inside
 

@@ -1,6 +1,8 @@
+> **Historical reference only.** Instructions, status, paths, decisions and measurements below apply to the recorded scope. Do not use this file to authorize current work or infer present capabilities. For current guidance see [Correctness methodology](../CORRECTNESS.md) and [issue #27](https://github.com/Skybrique/seqvex/issues/27).
+
 # Algorithm Correctness Audit — Issue #27
 
-> **Evidence boundary:** preserve the evaluated revisions and results below as historical component evidence. Oracle/recurrence checks and performance captures do not establish a complete trained model. Present model acceptance also requires the [mandatory training-to-inference contract](DEVELOPMENT.md#model-training-and-valid-inference--mandatory) and data-driven training/validation/inference evidence. Historical training exclusions do not waive that requirement. Earlier numerical-envelope acceptances are historical findings, not approval of a current model-level failure policy; apply the [failure decision rule](DEVELOPMENT.md#calculation-failures-and-error-handling--mandatory).
+> **Evidence boundary:** preserve the evaluated revisions and results below as historical component evidence. Oracle/recurrence checks and performance captures do not establish a complete trained model. Present model acceptance also requires the [mandatory training-to-inference contract](../DEVELOPMENT.md#model-training-and-valid-inference--mandatory) and data-driven training/validation/inference evidence. Historical training exclusions do not waive that requirement. Earlier numerical-envelope acceptances are historical findings, not approval of a current model-level failure policy; apply the [failure decision rule](../DEVELOPMENT.md#calculation-failures-and-error-handling--mandatory).
 
 Status: OPEN — this report records evidence and remaining gaps; it does not close
 #27.
@@ -18,7 +20,7 @@ Evaluated revisions:
 
 Evidence labels: `FACT`, `MEASURED EVIDENCE`, `INFERENCE`, `ASSUMPTION`,
 `PROVISIONAL DECISION`, `ARCHITECTURAL DECISION`, `OPEN QUESTION` (see
-[`DEVELOPMENT.md`](DEVELOPMENT.md) §33.4), with provenance tags `[MAIN]` (present
+[`DEVELOPMENT.md`](../DEVELOPMENT.md) §33.4), with provenance tags `[MAIN]` (present
 on the evaluated `main`), `[DEV]` (present only on `rust-development`), `[HIST]`
 (historical/reported), `[MISSING]`, and `[N/A — reason]`.
 
@@ -239,7 +241,7 @@ hidden IID assumptions, not to claim universal non-IID suitability.
 - LR and GRU: `[MISSING]` at the evaluated baseline; this delivery adds short
   applicability subsections in the revision-pinned historical
   [`src/models/classic/README.md`](https://github.com/Skybrique/seqvex/blob/a050a9359e054af17c99fc06e7d1bfb7dc0b6a01/src/models/classic/README.md)
-  and [`../src/models/recurrent/README.md`](../src/models/recurrent/README.md).
+  and [`../src/models/recurrent/README.md`](../../src/models/recurrent/README.md).
 - DT/KNN: no applicability statement [MISSING] (supplementary scope).
 
 ### Conventional batch-workflow comparison
@@ -343,7 +345,7 @@ self-consistency. The remaining mandatory prerequisites are records
 (this report and the applicability subsections), not new correctness evidence.
 Order: correctness → statistical applicability → architecture checkpoint →
 profiling → identified bottleneck → measured benefit
-([`DEVELOPMENT.md`](DEVELOPMENT.md) §33.3).
+([`DEVELOPMENT.md`](../DEVELOPMENT.md) §33.3).
 
 ## 20. Remaining unresolved questions
 

@@ -1,7 +1,7 @@
 //! Contiguous one-dimensional `f32` and `f64` data.
 //!
 //! The concrete types are deliberately not tensors: fixed rank, no broadcasting,
-//! no device memory, and no autodiff (`docs/KILO_CONNECTOME_SPRINT_REVISED.md` §10).
+//! no device memory, and no autodiff.
 //!
 //! The shared shape error is defined in `foundation::error::shape` and
 //! re-exported here for the existing `numerical::vector` path.

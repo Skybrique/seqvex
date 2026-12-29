@@ -1,6 +1,8 @@
+> **Historical reference only.** Instructions, status, paths, decisions and measurements below apply to the recorded scope. Do not use this file to authorize current work or infer present capabilities. For current guidance see [Numerical foundation](../../src/foundation/numerical/README.md) and [GRU recurrence](../../src/models/recurrent/README.md).
+
 # Seqvex — Connectome Vertical Slice Sprint
 
-> **Historical reference — superseded execution instructions:** retain this record for its original scope and evidence; do not execute it as current implementation authorization. Any earlier prediction-only scope, preset-parameter demonstration or completion claim must be assessed under the [mandatory training-to-inference contract](DEVELOPMENT.md#model-training-and-valid-inference--mandatory) and current Architect → Planner → Coder gates. Raise unresolved failure decisions to the maintainer.
+> **Historical reference — superseded execution instructions:** retain this record for its original scope and evidence; do not execute it as current implementation authorization. Any earlier prediction-only scope, preset-parameter demonstration or completion claim must be assessed under the [mandatory training-to-inference contract](../DEVELOPMENT.md#model-training-and-valid-inference--mandatory) and current Architect → Planner → Coder gates. Raise unresolved failure decisions to the maintainer.
 ## Technical Scaffold, Execution Specification, and Sprint Record
 
 > **Status:** Sprint documentation  

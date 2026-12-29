@@ -1,9 +1,8 @@
-//! Seeded and entropy-seeded uniform parameter-value draws.
+//! Seeded and entropy-seeded uniform draws.
 //!
-//! This facility generates scalar values for model parameters. It does not
-//! sample, shuffle, split, resample, or reorder observations; Seqvex's
-//! temporal, sequential, non-IID data order is preserved
-//! (`docs/RANDOMNESS.md`).
+//! The foundation provides scalar parameter draws and bounded integer draws.
+//! Consumers own eligibility, selection, ordering and replay policy.
+//! See `docs/RANDOMNESS.md`.
 //!
 //! The Rand dependency is confined to this module: callers see only
 //! [`RandomGenerator`], [`UniformRange`], and [`RandomError`].

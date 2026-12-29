@@ -1,6 +1,8 @@
+> **Historical reference only.** Instructions, status, paths, decisions and measurements below apply to the recorded scope. Do not use this file to authorize current work or infer present capabilities. For current guidance see [Architecture](../../ARCHITECTURE.md) and [feature workflow](../../FEATURE_DEVELOPMENT.md).
+
 # Seqvex — KiloCode Architectural Context
 
-> **Current model requirement:** every ML model must ingest data, train/learn, validate and calculate inference from the learned result under the [mandatory training-to-inference contract](DEVELOPMENT.md#model-training-and-valid-inference--mandatory). A reference slice, imported parameters or initialization alone does not establish complete model acceptance. Read this as architectural context, not an implementation authorization or replacement for separate Architect design and Planner plan. Raise any unknown failure/recovery policy to the maintainer.
+> **Current model requirement:** every ML model must ingest data, train/learn, validate and calculate inference from the learned result under the [mandatory training-to-inference contract](../DEVELOPMENT.md#model-training-and-valid-inference--mandatory). A reference slice, imported parameters or initialization alone does not establish complete model acceptance. Read this as architectural context, not an implementation authorization or replacement for separate Architect design and Planner plan. Raise any unknown failure/recovery policy to the maintainer.
 
 ## Purpose
 

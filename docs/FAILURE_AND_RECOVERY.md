@@ -2,9 +2,9 @@
 
 ## Mandatory escalation and valid outputs
 
-Apply the [failure decision rule](DEVELOPMENT.md#calculation-failures-and-error-handling--mandatory). Bring any missing, ambiguous or contradictory failure policy to the maintainer with the exact failing operation, valid committed state/progress, consequences and candidate responses before affected work proceeds. Do not silently infer retry, skip, reset, continuation, rollback, numeric repair or default-output behavior. Existing behavior described below is source/history evidence; it does not authorize new unresolved policies.
+Apply the [failure decision rule](DEVELOPMENT.md#calculation-failures-and-error-handling--mandatory) before proceeding with an unresolved policy. Identify the operation, last valid state, committed progress, consequences and candidate actions. Never return a preserved value as the prediction for a failed input. Retry, skip, reset, continuation, rollback and numerical repair require an explicit applicable contract.
 
-A failed fit or prediction must not be disguised as a valid result. Preserve the defined previously valid state without labelling it as a prediction for the failed observation. Training readiness and the numerical/resource envelope must be explicit in the model design. No model is complete until the required data → train → validate → infer path and its failure evidence exist.
+For model readiness and required workflow evidence apply the [training contract](DEVELOPMENT.md#model-training-and-valid-inference--mandatory). Examples of existing behavior confer no new recovery permission.
 
 > **Status:** Early-stage failure-handling architecture / living technical document
 

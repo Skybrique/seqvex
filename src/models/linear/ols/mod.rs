@@ -6,7 +6,7 @@
 //! explicit selected-row batch fit/refit, not an incremental update. Checked
 //! single, grouped, and streaming prediction are separate delivery paths.
 //!
-//! The original mixed-precision [`fit`] path remains for compatibility. Its
+//! The original mixed-precision [`fit()`] path remains for compatibility. Its
 //! [`FitResult`] alone exposes the legacy admission check and construction path
 //! into [`TrainedModel`] and binary v1 [`artifact`] persistence. Typed A/B/C
 //! results do not currently have that artifact construction path. See the local

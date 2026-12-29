@@ -5,17 +5,18 @@
 //! `fit` module. Profile A fits and serves in native `f64`; Profile C fits in
 //! strict `f32`; Profile B narrows an A tree to the existing `f32` serving type.
 //! The first task variant is regression: each leaf stores a finite value.
-//! Classification, persistence, and bagging are deferred until explicitly
-//! approved.
+//! Classification and standalone persistence remain deferred. For bagging,
+//! see [`crate::models::ensemble::bagging`].
 //!
 //! # Representation
 //!
 //! The tree is a model-local [`Vec`] of [`DecisionTreeNode`] values with child
 //! references stored as indices (root = index 0). This is **not** the deferred
 //! global arena/storage/allocator decision of `ARCHITECTURE.md` §13: it is one
-//! private `Vec` inside one model, the same pattern [`Vector`]/[`Matrix`]
-//! already use, and it adds no cross-cutting contract. The layout is
-//! **provisional** and may change once evidence justifies it.
+//! private `Vec` inside one model. [`Vector`](crate::foundation::numerical::Vector)
+//! and [`Matrix`](crate::foundation::numerical::Matrix) use the same pattern.
+//! This adds no cross-cutting contract. The layout is **provisional** and may
+//! change once evidence justifies it.
 //!
 //! # Ownership
 //!

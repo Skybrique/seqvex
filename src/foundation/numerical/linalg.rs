@@ -4,7 +4,7 @@
 //! transform additionally requires adding a bias. Storage is dense and row-major,
 //! so the hot loop reads each weight row and the input sequentially. The GRU uses
 //! the f32 operation. No transpose, blocking, packing, or SIMD until a benchmark
-//! justifies it (`docs/KILO_CONNECTOME_SPRINT_REVISED.md` §11).
+//! justifies it under `docs/OPTIMIZATION.md`.
 
 use super::vector::{DimensionMismatch, Vector, Vector64};
 

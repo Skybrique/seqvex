@@ -200,7 +200,7 @@ Include a coverage record with the verdict:
 | Counting and units | Unit of each count and per-record reconciliation; any converted total reconciled to the raw records |
 | Remaining work | Untested requirements, unsupported capabilities and separate assessments, with their owners |
 
-See [§11 of the correctness guide](CORRECTNESS.md#11-validation-levels-and-review) for the canonical evidence distinctions.
+Use [Correctness §11](CORRECTNESS.md#11-validation-levels-and-review) for evidence status, counting and provenance. Identify what the reviewer reproduced, what was inspected and which claims still lack support. Link the verdict and unresolved findings from the owning issue or PR.
 
 A PASS resolves the stated scope and its identified findings. Use wording such as “no known unresolved finding remains in the reviewed scope.” Do not turn completion of one example, test suite or benchmark package into a claim that every part of the algorithm was audited.
 

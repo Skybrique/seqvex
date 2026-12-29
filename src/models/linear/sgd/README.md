@@ -1,20 +1,8 @@
 # SGD-trained linear regression
 
-> **Status and scope.** This is the canonical SGD algorithm document for
-> [#50](https://github.com/Skybrique/seqvex/issues/50). SGD-trained linear
-> regression is the ordered, incremental member of the linear family: it learns
-> from one supervised observation at a time with a fixed learning rate and
-> predicts from the learned weights. Validation evidence was recorded on
-> 2026-10-17. The original slice was merged through
-> [PR #51](https://github.com/Skybrique/seqvex/pull/51). The replacement
-> performance/resource baseline was measured and reviewed from an uncommitted
-> cyclic-control correction on base
-> `67d421cc9afcacd3b3f11c401075e91ee411a11c`; current integration status is
-> tracked in
-> [#55](https://github.com/Skybrique/seqvex/issues/55). Parent/workstream
-> closure, documentation/integration gates and production readiness remain
-> separate. This does not imply that the correction belongs to that base or is
-> merged.
+Run `cargo run --locked --example sgd_learn` from the repository root. The [example](examples/sgd_learn.rs) demonstrates ordered learning and prediction with a fixed learning rate. Use the equations below to distinguish the prediction from the subsequent update. See [#50](https://github.com/Skybrique/seqvex/issues/50) for the delivery and [#55](https://github.com/Skybrique/seqvex/issues/55) for measurement provenance.
+
+The [mandatory training-to-inference contract](../../../../docs/DEVELOPMENT.md#model-training-and-valid-inference--mandatory) applies to SGD regression. The example demonstrates learning and prediction on synthetic observations. Its results do not establish suitability for other datasets or operating regimes.
 
 ## What it does and when it is useful
 
@@ -430,9 +418,10 @@ performance or production-readiness claims.
 
 ### `sgd_regression` — real CSV learning and prediction
 
-The example reads a caller-supplied CSV offline; dataset acquisition is a
-separate manual step. It parses by header name (order-independent) and requires
-exactly these seven columns, each once:
+The example reads a local CSV from the path supplied by the caller.
+It performs no network access. It parses columns by header name,
+independently of column order, and requires each of these seven columns
+exactly once:
 
 ```text
 ordinal_date, five_thirty_eight, gallup, ipsos, morning_consult, rasmussen, you_gov
@@ -463,12 +452,14 @@ partial metrics as completed acceptance. This guard is an **example policy
 only**: `Sgd` itself accepts every finite positive learning rate and does not
 promise stability for arbitrary data.
 
-Dataset preparation: download River's
-[pinned compressed CSV](https://raw.githubusercontent.com/online-ml/river/6af83abba269dbdaf38e9c0eaf61d82c451ad698/river/datasets/trump_approval.csv.gz)
-and decompress it to `examples/data/trump_approval.csv`. The evaluated snapshot has 1001 data
-rows and SHA-256
-`aef188d04b606270e9590013282e2ede3f5f92edae1106d85d3defa483189cb0`; the example
-prints the computed checksum and does not enforce it. The dataset is not bundled.
+The repository includes `examples/data/trump_approval.csv`. See the
+[example dataset documentation](../../../../examples/data/README.md)
+for its source, attribution, snapshot identity and reproduction instructions.
+
+The evaluated snapshot contains 1,001 data rows and has SHA-256
+`aef188d04b606270e9590013282e2ede3f5f92edae1106d85d3defa483189cb0`.
+The example reports the checksum of the supplied CSV without requiring
+it to match the evaluated snapshot.
 
 Run:
 
@@ -602,132 +593,11 @@ does not promise improvement on other data.
 
 ### Performance and resource baseline (#55)
 
-Benchmark target: `src/models/linear/sgd/benches/sgd.rs`, registered as
-`[[bench]] name = "sgd"` with `harness = false` (`Cargo.toml`). Release
-command:
+The historical replacement run provides no repeat-invocation variance, cross-machine comparison, event-level tails, cold-start or RSS evidence. Different workloads preclude a speedup claim. Optimization remains deferred.
 
-```sh
-cargo bench --locked --bench sgd
-```
+The replacement baseline was measured from an uncommitted cyclic-control correction on base `67d421cc9afcacd3b3f11c401075e91ee411a11c`. Neither the unmodified base commit nor the current revision was the measured candidate.
 
-The debug smoke (`cargo test --locked --bench sgd --all-features`) runs a tiny
-cross-path/prediction/initialization check and exits before the release matrix;
-it is not decision-grade. The release run is one invocation; no optimization is
-implied.
-
-**Package identity and provenance.** The original SGD slice was merged through
-[PR #51](https://github.com/Skybrique/seqvex/pull/51). The replacement baseline
-was measured and reviewed from an **uncommitted** cyclic-control correction on
-base `67d421cc9afcacd3b3f11c401075e91ee411a11c`; it is **not** part of that base
-commit. It is historical/candidate evidence, not a current-HEAD measurement.
-Current integration status is tracked in
-[#55](https://github.com/Skybrique/seqvex/issues/55). Reviewed source hashes:
-
-- `Cargo.toml` — `caa3dd69c9b2d05793ba14870c2cda429fda8a90aa5e15a1760e7f8de2e029a7`
-- `benches/sgd.rs` — `b754db59b381c18fa66437205fb1e4c6da7a60dd5bb425d644297b43f46bd3bd`
-
-The replacement raw invocation log supports the profile/runtime checks and the
-measured output and is not published; its SHA-256 is
-`1eeda215fda060e521e004befad1dc78d1d9bb561244472cd2b7c0b34fa7f5fc`.
-The [replacement execution handoff](https://github.com/Skybrique/seqvex/issues/55#issuecomment-6273196910)
-records the exact command, reported exit status, toolchain and detailed
-environment; the [replacement evidence](https://github.com/Skybrique/seqvex/issues/55#issuecomment-6273278258)
-reconciles the measured output. The
-[correction implementation/check handoff](https://github.com/Skybrique/seqvex/issues/55#issuecomment-6272984646)
-covers the implementation and checks; the
-[corrected source review](https://github.com/Skybrique/seqvex/issues/55#issuecomment-6273061283)
-covers the package.
-
-**Environment and profile.** One optimized `bench`-profile invocation
-(Rust/Cargo 1.97.1; `debug_assertions=false`; `RUSTFLAGS` unset; no Cargo
-profile overrides), 20 runs per cell. WSL2 (Ubuntu 24.04), Linux 6.18.x, x86_64;
-12th Gen Intel Core i7-12700H; 20 logical CPUs. Numbers are device-local and are
-not production guarantees.
-
-**Frozen workload.** `D ∈ {2, 8, 32, 128, 512}`; steps/run
-`{400k, 200k, 100k, 25k, 5k}`; harness warm-up
-`H = max(steps/10, 1000)` = `{40k, 20k, 10k, 2.5k, 1k}`; `H + 20·steps` total
-calls = `{8,040,000; 4,020,000; 2,010,000; 502,500; 101,000}`. That total
-includes the **untimed** harness warm-up `H`; the timed portion is `20·steps`.
-Fixture length 2048; seed `0x5eed55d000000001`; `η=0.05`; 512-update warm-start;
-measured index `(512 + k) mod 2048`; features generated from the shared LCG with
-`inv = (1.0f64 / sqrt(D as f64)) as f32` and `x = (2.0f32 * raw) * inv`;
-targets via `fixed_weights`/`linear_targets`.
-
-**Measurement boundaries.** Setup (fixture, model, warm state) is outside
-timing. Timed `predict`/`update` calls use the public checked APIs; update
-timing includes committed-state replacement and the drop of the previous state.
-Prediction uses fixed warmed weights; update samples are continued-state run
-averages. Both precheck passes compare every prediction to a per-index `to_bits`
-reference; update prechecks compare direct, foundation `process_one` and
-`StreamingExecutor` states bitwise after harness warm-up and every run boundary.
-Allocation windows compare two `steps` blocks after `H` warm-up calls. Resource
-probes read `live_after` after replacement; the peak counter retains the
-transient overlap.
-
-**Reconciled timing.** ns/op, median (p95; min–max; IQR), over 20 run-average
-samples. These are **not** individual-operation tail latencies.
-
-| D | predict | update direct | update `process_one` | update executor |
-|---|---|---|---|---|
-| 2 | 4.7 (5.1; 4.2–5.1; 0.2) | 61.2 (63.2; 58.3–64.3; 0.9) | 60.1 (62.2; 58.1–62.4; 1.7) | 56.5 (57.8; 54.8–58.8; 0.7) |
-| 8 | 7.1 (7.2; 6.4–7.5; 0.2) | 65.6 (70.6; 63.9–70.7; 1.7) | 67.7 (75.3; 64.5–104.9; 2.7) | 62.8 (70.4; 60.9–70.8; 3.6) |
-| 32 | 15.8 (16.2; 13.4–16.3; 0.5) | 82.9 (86.9; 77.5–90.4; 2.1) | 81.6 (87.7; 77.2–89.4; 4.0) | 79.9 (85.8; 75.3–87.2; 1.4) |
-| 128 | 97.5 (99.5; 92.0–102.8; 4.2) | 202.5 (230.3; 193.6–234.1; 2.9) | 205.2 (267.9; 194.0–326.5; 8.5) | 204.5 (212.8; 198.1–216.3; 2.7) |
-| 512 | 372.6 (401.5; 344.8–410.3; 37.9) | 687.6 (796.2; 629.1–829.6; 48.2) | 693.4 (747.3; 645.1–791.7; 45.7) | 690.0 (755.7; 629.7–776.0; 68.7) |
-
-Median-derived throughput (M obs/s): predict `212.2 / 140.9 / 63.46 / 10.26 /
-2.684`; direct `16.33 / 15.25 / 12.06 / 4.939 / 1.454`; `process_one`
-`16.64 / 14.77 / 12.26 / 4.873 / 1.442`; executor
-`17.71 / 15.93 / 12.51 / 4.890 / 1.449`.
-
-**Initialization and resources.** Repeated warmed initialization/drop cost
-(aggregate average; counter sampling included; not cold-start or a
-distribution): `sgd-new` 4.8/3.8/3.9/4.8/2.9 ns/init, 0 allocs/0 B;
-`initial-state` 50.9/29.8/26.9/38.5/39.4 ns/init, 1 alloc/4D bytes. Prediction
-allocates 0 allocs/0 B; every update path allocates 2 allocs/op and 8D requested
-bytes/op (16/64/256/1024/4096 B); both allocation blocks match. Retained state
-is 4D; the **initial-state additional peak is 4D**. On the measured x86-64
-target, runtime `size_of` is `Vector` 24 B, `SgdState` 24 B, `Sgd` 16 B,
-`StreamingExecutor` 32 B; logical caller-owned storage is `16 + 24 + 4D` B
-(48/72/168/552/2088 B), executor-owned storage is `16 + 32 + 4D` B
-(56/80/176/560/2096 B), with embedded headers counted once. Update additional
-peak is 8D (16/64/256/1024/4096 B) over the pre-update baseline; `live_after`
-delta is 0, meaning equal retained heap size after replacement. Allocator
-live/requested bytes are not OS RSS. The 12D total pre-commit overlap is
-inferred from the 4D baseline, the 8D additional peak and source lifetimes; it
-was not directly observed as a total.
-
-**Controls and wrapper comparison.** The cyclic `dot`-only control uses fixed
-warmed weights and prebuilt observations, starting at `WARM_START`; its index
-continues across harness warm-up and timed runs and follows the same sequence as
-prediction. Its medians are 2.5/4.0/9.3/41.0/202.1 ns/op; the two-allocation
-control medians are 50.5/51.2/50.3/53.8/71.3 ns/op. These are descriptive; no
-timing subtraction or allocator cost share is valid. `D=2` direct-vs-executor
-satisfies the harness's `clearly measurable` rule; the other reported
-comparisons are not materially different. That is a descriptive
-within-invocation materiality rule, not statistical significance or a general
-wrapper winner. Measured log-log slopes are ≈0.819 (predict) and ≈0.430
-(update-direct) over `D=2..512`; subunit empirical slopes do not contradict the
-O(D) source work (feature scan, dot, scale, add, candidate scan). A fixed-cost
-contribution is a possible explanation, but dominance was not measured.
-
-**Historical fixed-vector control.** The original #55 dot control repeated one
-fixed observation vector. Its source hash was
-`2c020b2e561158319d2f0b768c6d6ffc865fcdb986fe7638782d8c2de180d73a`, its raw log
-SHA-256 was
-`a6bcd435a037f9c6bca6f1d4ba80ed28fdb8547d9fe64ea28f1d858d947026c2`, and its dot
-medians were 2.0/3.1/8.7/41.8/209.9 ns/op for D=2/8/32/128/512. That control is
-historical, not a second maintained benchmark. Its complete tables are in the
-[README at commit 67d421c](https://github.com/Skybrique/seqvex/blob/67d421cc9afcacd3b3f11c401075e91ee411a11c/src/models/linear/sgd/README.md)
-and the [original reconciled evidence](https://github.com/Skybrique/seqvex/issues/55#issuecomment-6267271634).
-The workloads differ; no cross-run speedup or isolated cache-cost claim is made.
-
-**Limitations.** One replacement invocation; no repeat-invocation variance,
-cross-machine comparison or individual-operation tail measurement. No
-cold-start or RSS measurement; instrumentation-bias magnitude is unmeasured.
-No optimization, forecasting-quality or production-readiness claim.
-Optimization remains deferred.
+See [#55](https://github.com/Skybrique/seqvex/issues/55) and the [original measurement record](https://github.com/Skybrique/seqvex/blob/e0cecd39e29800f4548a96fc87579eaaedf5b60b/src/models/linear/sgd/README.md#L605-L730) for workload, provenance and limitations.
 
 ## Deferred capabilities and limitations
 
@@ -759,10 +629,8 @@ nowcasting evidence only.
 | `benches/sgd.rs` | Benchmark target `sgd` (performance/resource baseline, #55) |
 | `benches/storage.rs` | Experimental temporary/storage comparison; Cargo bench `sgd_storage`, `harness = false` |
 | `../README.md` | Linear-family membership |
-| `../../../../docs/ML_VERTICAL_SLICES.md` | Slice matrix and evidence entry |
 
-The Architect technical design and Planner implementation plan are separate,
-issue-linked review records and are not duplicated here.
+[#50](https://github.com/Skybrique/seqvex/issues/50) identifies the technical design `sgd-linear-regression-technical-design.md` and records the implementation history. [PR #51](https://github.com/Skybrique/seqvex/pull/51) identifies the approved technical design and separate implementation plan as local, issue-linked review records. The complete underlying documents are not reproduced here.
 
 ## Experimental temporary/storage comparison
 
@@ -802,7 +670,7 @@ Debug guards run with `cargo test --locked --bench sgd_storage --all-features`; 
 - [Development contract](../../../../docs/DEVELOPMENT.md)
 - [Feature development runbook](../../../../FEATURE_DEVELOPMENT.md)
 - [Failure and recovery](../../../../docs/FAILURE_AND_RECOVERY.md)
-- [Vertical-slice evidence](../../../../docs/ML_VERTICAL_SLICES.md)
+- SGD delivery and evidence in [#50](https://github.com/Skybrique/seqvex/issues/50)
 - [State-transition contract](../../../foundation/state/README.md)
 - [Execution layer](../../../execution/README.md)
 - [SGD tests](tests/sgd.rs), [synthetic example](examples/sgd_learn.rs),

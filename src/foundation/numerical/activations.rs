@@ -1,8 +1,7 @@
 //! Scalar activation functions required by the GRU.
 //!
 //! Two functions, implemented over `f32` and relying on the standard library's
-//! `exp`/`tanh`. This is not an activation framework
-//! (`docs/KILO_CONNECTOME_SPRINT_REVISED.md` §13).
+//! `exp`/`tanh`. This module supplies the two GRU operations.
 
 /// Logistic sigmoid: `1 / (1 + e^{-x})`.
 ///

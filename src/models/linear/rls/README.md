@@ -8,12 +8,18 @@ Recursive least squares (RLS) with a forgetting factor — the ordered/stateful
 member of the linear-model family. The canonical namespace is
 `models::linear::rls`.
 
+Run `cargo run --locked --example rls_learn` from the repository root. The [example](examples/rls_learn.rs) learns a prefix with supervised updates, then performs prequential evaluation. It predicts each subsequent observation with `predict_checked` before assimilating its target. Keep (w, P) together when continuing adaptation. Frozen prediction evaluates observations without updating the learned state.
+
+Supply the feature vector in a consistent order for learning and prediction. RLS does not automatically add an intercept, scale features or impute missing values. To learn an intercept, include a constant feature such as `1.0` and account for it in the model dimension. Apply compatible preprocessing throughout the lifetime of the learned state. Feature scale affects conditioning, numerical behavior and the practical effect of the initial covariance scale.
+
 ## Location and compatibility
 
 - Canonical: `seqvex::models::linear::rls` (`src/models/linear/rls/`).
 - The former `seqvex::models::online::rls` and `seqvex::models::online`
   compatibility re-exports have been removed. Use the canonical path above.
-  See the [vertical-slice evidence](../../../../docs/ML_VERTICAL_SLICES.md).
+  See [#26](https://github.com/Skybrique/seqvex/issues/26) for RLS scope and evidence.
+
+For the three-profile RLS work, [#26](https://github.com/Skybrique/seqvex/issues/26) identifies the approved `RLS-P0-r1` technical design and the separate `seqvex-rls-three-profile-implementation-plan.md` implementation plan. The issue records their identities, review and approval. The underlying documents are local review records.
 
 ## Responsibility
 
@@ -944,8 +950,10 @@ target is consumed.
 
 ### Real-data example (`rls_trump_approval`)
 
-Reads a caller-supplied CSV offline; dataset acquisition is a separate manual
-step. Contract:
+The example reads a local CSV from the path supplied by the caller.
+It performs no network access.
+
+Input requirements:
 
 - Requires exactly seven CSV columns, parsed by header name (order-independent):
   `ordinal_date`, `five_thirty_eight`, `gallup`, `ipsos`, `morning_consult`,
@@ -994,9 +1002,9 @@ step. Contract:
   live feature/label-timing evidence. Real-data verification requires explicitly
   running the selected opt-in test against the supplied CSV.
 
-Execution is offline. Separately download River's
-[pinned compressed CSV](https://raw.githubusercontent.com/online-ml/river/6af83abba269dbdaf38e9c0eaf61d82c451ad698/river/datasets/trump_approval.csv.gz)
-and decompress it to `examples/data/trump_approval.csv`.
+The repository includes `examples/data/trump_approval.csv`. See the
+[example dataset documentation](../../../../examples/data/README.md)
+for its source, attribution, snapshot identity and reproduction instructions.
 
 The evaluated decompressed snapshot contains 1001 data rows and has SHA-256
 `aef188d04b606270e9590013282e2ede3f5f92edae1106d85d3defa483189cb0`.
@@ -1051,11 +1059,19 @@ unchanged.
 Run the embedded tests explicitly with
 `cargo test --locked --example rls_profiles --all-features` and
 `cargo test --locked --example rls_trump_approval --all-features`.
-Automated tests do not require the local real dataset. Run the opt-in real-data
-tests with
-`cargo test --locked --example rls_trump_approval --all-features -- --ignored bounded_reference_matches_repeated_updates_on_real_prefix`
-and
-`cargo test --locked --example rls_trump_approval --all-features -- --ignored frozen_prediction_matches_between_single_and_grouped_on_real_holdout`
-after placing the dataset at `examples/data/trump_approval.csv` or setting
-`SEQVEX_TRUMP_CSV` to its path. A missing dataset fails the selected opt-in test
-with a path-specific diagnostic; the default suite is unaffected.
+The default example test suite uses synthetic fixtures. Two additional
+real-data equivalence tests are opt-in. By default, they read the repository
+snapshot at `examples/data/trump_approval.csv`. Set `SEQVEX_TRUMP_CSV`
+to use a different local CSV that satisfies the input requirements.
+
+```sh
+cargo test --locked --example rls_trump_approval --all-features -- \
+  --ignored bounded_reference_matches_repeated_updates_on_real_prefix
+
+cargo test --locked --example rls_trump_approval --all-features -- \
+  --ignored frozen_prediction_matches_between_single_and_grouped_on_real_holdout
+```
+
+A missing CSV fails the selected opt-in test with a path-specific
+diagnostic. The default test suite remains independent of the real-data
+snapshot.

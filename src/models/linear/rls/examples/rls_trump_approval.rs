@@ -15,8 +15,9 @@
 //!   examples/data/trump_approval.csv
 //! ```
 //!
-//! The example performs no network access; dataset acquisition is a separate,
-//! manual step.
+//! The example performs no network access. The repository includes a
+//! snapshot at `examples/data/trump_approval.csv`. See
+//! `examples/data/README.md` for its source and snapshot identity.
 //!
 //! # Scope and honesty
 //!
@@ -907,7 +908,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the unpublished trump_approval.csv; set SEQVEX_TRUMP_CSV or provide examples/data/trump_approval.csv"]
+    #[ignore = "opt-in real-data equivalence check using examples/data/trump_approval.csv or SEQVEX_TRUMP_CSV"]
     fn frozen_prediction_matches_between_single_and_grouped_on_real_holdout() {
         let path = real_dataset_path();
         if !path.is_file() {
@@ -922,7 +923,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the unpublished trump_approval.csv; set SEQVEX_TRUMP_CSV or provide examples/data/trump_approval.csv"]
+    #[ignore = "opt-in real-data equivalence check using examples/data/trump_approval.csv or SEQVEX_TRUMP_CSV"]
     fn bounded_reference_matches_repeated_updates_on_real_prefix() {
         let path = real_dataset_path();
         if !path.is_file() {

@@ -39,7 +39,7 @@ The execution hierarchy is:
 ```text
 single observation
         ↓
-streaming / online execution
+ordered streaming execution
         ↓
 optional bounded micro-batching
         ↓
@@ -262,7 +262,17 @@ $$
 
 because the state entering the second transition is different.
 
-The execution layer must preserve observation order unless an explicit execution mode defines another semantic while preserving the model's required temporal contract.
+The generic execution path processes observations in supplied
+order. Grouping must preserve the declared reference sequence's
+outputs, input association, committed progress and resulting
+state.
+
+Reordering requires demonstrated independence and unchanged
+observable results. A different learning rule requires separate
+design, validation and approval. Grouping dependent state updates
+does not authorize parallel execution of those updates.
+
+See the [execution semantics](../../ARCHITECTURE.md#63-optional-bounded-micro-batching).
 
 ---
 
@@ -385,7 +395,14 @@ reset
 state₀
 ```
 
-For a GRU, reset currently returns the hidden state to its defined initial state.
+`StreamingExecutor::reset(initial)` replaces the committed
+execution state with the caller-supplied initial state and
+starts a new sequence.
+
+`GruExecutor::reset(initial)` similarly replaces the hidden
+state while retaining its reusable workspace. The caller
+supplies the replacement state. Reset does not restore a
+previous checkpoint or change the model's learned parameters.
 
 Reset semantics are separate from model computation and must remain explicit.
 
@@ -463,9 +480,20 @@ Seqvex distinguishes semantic execution from computational aggregation.
 
 The fundamental semantic unit.
 
-### Streaming / online
+### Streaming execution
 
-The primary execution context for sequential/stateful workloads.
+Streaming describes how observations are delivered and processed.
+A model may produce predictions, advance execution state, update
+learned parameters or perform a combination of these operations.
+
+Online learning requires a declared learning rule that updates
+parameters or other learned quantities as observations become
+available. Advancing hidden state or serving a frozen model does
+not by itself establish online learning.
+
+The model contract determines which operations occur, what
+information is available at each step and whether observations
+may be grouped without changing the declared learning semantics.
 
 ### Bounded micro-batch
 
@@ -484,7 +512,8 @@ introduced until several algorithms demonstrate a recurring need. The
 foundation's `process_batch` is **reference ordered-fold semantics** — an
 unbounded, stop-on-first-failure fold — not a bounded micro-batch
 implementation. A bounded micro-batch is introduced per algorithm, only where
-that algorithm's semantics permit it (`docs/ML_VERTICAL_SLICES.md`).
+that algorithm's semantics permit it
+([execution semantics](../../ARCHITECTURE.md#63-optional-bounded-micro-batching)).
 
 `process_stream` stops at the first model failure or counter overflow,
 preserving the committed prefix and reporting progress and cause.
@@ -546,15 +575,18 @@ No generic automatic scheduler should be introduced until multiple real executio
 
 # 16. Current Implementation
 
-The current execution module provides:
+The generic execution module provides `StreamingExecutor`
+over the foundation `StateModel` contract, supporting:
 
-- stateful single-observation execution;
+- single-observation execution;
 - ordered stream execution;
-- committed State ownership (one per execution);
-- reset;
-- failure-aware progression;
-- the generic `StateModel` reference path;
-- an algorithm-local GRU optimized path (`GruExecutor`).
+- execution-owned committed state;
+- explicit reset;
+- strict failure reporting and explicit continuation.
+
+The GRU implementation separately provides `GruExecutor`,
+which owns its execution state and reusable workspace.
+This optimized path is specific to the GRU.
 
 The `StreamingExecutor` borrows the model immutably (`&M`), so independent
 execution contexts can share one model. Reusable scratch, where an algorithm

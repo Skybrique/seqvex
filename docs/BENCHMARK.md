@@ -181,7 +181,7 @@ Compute:
 
 Do not divide by zero for operations such as model conversion that process no observations.
 
-If a report converts between units or denominators, state the conversion and reconcile the converted total to the raw records. Rounding or rescaling must not create, omit or hide a row. See [§11 of the correctness guide](CORRECTNESS.md#11-validation-levels-and-review) for the canonical counting distinction.
+Reconcile each rate, converted total and denominator to the raw measurements under [Correctness §11](CORRECTNESS.md#11-validation-levels-and-review). Report exclusions and preserve row identity through rounding and rescaling.
 
 Report the summary method. Percentiles of window averages describe window averages, not individual-request tails. A request tail is the slow end of actual individual-request times. Three program runs do not automatically establish stable statistical distributions.
 

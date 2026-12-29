@@ -5,12 +5,34 @@ subsets and one random threshold per selected feature. This is an
 algorithm-local trainer; it is not a generic tree trainer and it does not claim
 upstream parity.
 
+The [mandatory training-to-inference contract](../../../../docs/DEVELOPMENT.md#model-training-and-valid-inference--mandatory) applies to Extra Trees regression. Randomized fitting must produce a learned forest for inference. A reproducible example demonstrates its declared workflow without establishing predictive quality for other datasets or operating regimes.
+
 ## Learning rule
+
+Run `cargo run --locked --example extra_trees_regression` from the repository root. The [example](../../../../examples/extra_trees_regression.rs) prints the row count, member count and finite A/B/C predictions. See [#118](https://github.com/Skybrique/seqvex/issues/118) for delivery and [#121](https://github.com/Skybrique/seqvex/issues/121) for observed-data validation. Finite predictions alone do not establish predictive quality.
+
+The [teaching CSV](../../../../examples/data/displacement_time_offset.csv)
+contains eight rows with `DisplacementMeters` as the single feature and
+`TimeOffsetSeconds` as the target. The example uses
+`ExtraTreesSpec::new(8, 1, 4, 1, 0x1180_0101, 0)`, validates the fitted
+A and C forests and the checked B conversion, and predicts at `3.0`.
+The output reports row and member counts and one prediction per profile.
+The fixture is a workflow demonstration rather than an observed-data
+validation dataset.
 
 Every member starts from the same caller-supplied eligible rows, each used once.
 There is **no bootstrap, row shuffle, weighting, missing-value routing,
 categorical interpretation, or classification path**. A row-sampled variant
 would need a separate learning and temporal-validity decision.
+
+Supply equally sized feature-row and target slices with consistent feature
+dimensions and finite values. Each target corresponds to the feature row
+at the same index. The caller selects the training dataset before fitting.
+For temporal data, respect feature and target availability at the fitting
+cutoff, fit preprocessing only on eligible training data and exclude
+held-out observations. Preserve feature order and compatible preprocessing
+when serving. Randomized tree construction does not prevent leakage or
+establish statistical validity.
 
 At each non-stopped node:
 
@@ -24,6 +46,22 @@ At each non-stopped node:
 4. Each selected feature gets **one** threshold draw. The stored threshold is in
    `[lo, hi)`; traversal sends `x <= threshold` left.
 
+The caller supplies `seed` and `fold_id`. Fitting derives node-local seeds
+from the base seed, fold identity, member index and node path. Generator
+state is local to the fitting operation. Feature selection uses partial
+Fisher–Yates followed by threshold draws in selected-feature order, subject
+to the forced-selection and draw-limit rules documented here.
+
+For the same executable and fixed dependencies, replay requires the same
+input values and order, specification, seed, fold identity and precision
+path. The example seed is illustrative. Callers may choose other supported
+seeds. Cross-release, cross-toolchain, cross-platform and cross-precision
+bitwise equality are not guaranteed.
+
+Random candidate generation and exact scoring of the selected candidates
+are separate operations. See the [randomness contract](../../../../docs/RANDOMNESS.md)
+for generator ownership and replay boundaries.
+
 The stop order is depth limit, too few rows for two minimum-sized children,
 pure labels, then no varying feature. A leaf that stopped on depth or size has
 no cached flag; its charged finalization pass accumulates every label and
@@ -31,19 +69,74 @@ tracks bit identity in the same walk, returning the first label's original bits
 when all match. The cached pure-leaf fast path emits the retained bits and
 skips the reduction; the charge is unchanged.
 
-## Exact score
+For a leaf containing `n` labels, the mathematical prediction is their
+arithmetic mean, `Σ_i y_i / n`. The reduction uses compensated summation
+in the applicable profile precision. Bit-identical labels preserve the
+first label's original bits. Otherwise a corrected sum equal to zero
+returns `+0`, and a nonzero corrected sum is divided by the leaf count.
 
-The exact gain is computed from the original labels and rounded **once** to the
-profile width with nearest-even. For labels in units of the least subnormal
-(`η = 2^-149` for `f32`, `2^-1074` for `f64`):
+## Public API and configuration
 
-```text
-N = n_R·Σ_L(y) − n_L·Σ_R(y)
-g = N² / (n·n_L·n_R)
+```rust
+use seqvex::models::trees::extra_trees::{
+    ExtraTrees, ExtraTrees64, ExtraTreesLimits, ExtraTreesSpec,
+    ExtraTreesFitError, ExtraTreesConversionError,
+    ExtraTreesModelError, ExtraTreesPredictError,
+};
 ```
 
-`q` and `r` are the integer quotient and remainder of the squared numerator by
-`M·2^E`, so the rounded score is decided from `q + r/D`. A score of zero is
+Construct `ExtraTreesSpec::new(members, features_per_split, max_depth,
+min_leaf_rows, seed, fold_id)`.
+
+| Parameter | Meaning |
+|---|---|
+| `members` | Number of regression trees |
+| `features_per_split` | Requested number of varying features considered at a node |
+| `max_depth` | Maximum tree depth |
+| `min_leaf_rows` | Minimum observations required in each child |
+| `seed` | Caller-supplied base seed for randomized fitting |
+| `fold_id` | Caller-supplied fold identity used in seed derivation |
+
+Use `with_limits` to supply `ExtraTreesLimits` and `with_max_predictions`
+to configure the model's grouped-prediction limit. Fitting takes feature
+rows, targets and the specification. See **Profiles** for the fitting and
+conversion entry points. Use `validate`, `predict` and `predict_batch`
+on the applicable serving type. Fitting, conversion, model validation
+and prediction have distinct error types.
+
+## Exact score
+
+Let `n_L` and `n_R` be the child counts and `n = n_L + n_R`.
+For the original profile label values `y_i`, the reduction in squared
+error is
+
+```text
+N = n_R · Σ_{i∈L} y_i − n_L · Σ_{i∈R} y_i
+g = N² / (n · n_L · n_R)
+```
+
+Every finite profile label can be represented exactly as `y_i = η · K_i`,
+where `K_i` is a signed integer and `η` is the least positive subnormal
+(`2^-149` for `f32` or `2^-1074` for `f64`). Define the integer sums
+`K_L = Σ_{i∈L} K_i` and `K_R = Σ_{i∈R} K_i`. Equivalently,
+
+```text
+N_K = n_R · K_L − n_L · K_R
+g   = η² · N_K² / (n · n_L · n_R)
+```
+
+The factor `η²` converts the integer-domain expression to squared target
+units. The implementation accounts for this scale through integer and
+exponent arithmetic and rounds the resulting gain once to the profile
+width using nearest-even. It does not evaluate `η²` as a native
+floating-point multiplication.
+
+Let `M = n · n_L · n_R`, `η = 2^-E` and `D = M · 2^E`, where
+`E = 149` for `f32` and `1074` for `f64`. Integer division gives
+`N_K² = q · D + r`, with `0 ≤ r < D`. The exact gain in units of
+the least positive subnormal is therefore `g / η = q + r / D`.
+The scorer uses this quotient and remainder to round the gain to the
+applicable profile width. A score of zero is
 skipped uniformly, whether its exact gain is zero or merely rounds to zero. The
 larger score wins; equal scores resolve to the smaller feature ID. There is no
 floating-point fast path, no epsilon tie, and no fallback ceiling in this
@@ -143,6 +236,13 @@ population, thresholds and ancestor partitions, so an explicit refit is a fresh
 whole-dataset fit from caller-held data and the recorded seed.
 
 ## Validation status
+
+The [technical-design approval](https://github.com/Skybrique/seqvex/issues/118#issuecomment-7335333813)
+identifies `ET-REG-TD-0.11`, incorporating Amendment A1 rev 3. The
+[implementation-plan authorization](https://github.com/Skybrique/seqvex/issues/119#issuecomment-7335336806)
+identifies `ET-REG-IP-0.1 rev 3` and its bounded work correction.
+The [integration reconciliation](https://github.com/Skybrique/seqvex/issues/118#issuecomment-7344498869)
+records the landed implementation review against those revisions.
 
 Crate tests cover the exact-score fixtures (`0.25` in both widths, `η`, least
 normal, round-up/carry, `FU-1`, Case B′), the four-row `349`/`28` ledger, the

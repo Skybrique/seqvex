@@ -3,12 +3,14 @@
 > **Completeness:** this document covers the implemented standalone regression
 > Decision Tree: caller-supplied `f32` inference, fit-produced A/C trees, checked
 > B deployment, selected-row repeat multiplicity, validation, and held-out
-> evidence. Classification, persistence, and bagging remain deferred. Every
+> evidence. Classification and standalone persistence remain deferred. Every
 > model must ingest data, fit/learn, validate and predict from the learned result
 > under the
 > [mandatory training-to-inference contract](../../../../docs/DEVELOPMENT.md#model-training-and-valid-inference--mandatory).
 
 ## Purpose
+
+Run `cargo run --locked --example decision_tree_regression` from the repository root. The [example](../../../../examples/decision_tree_regression.rs) fits A and C, converts A for B serving and checks the installed prediction. A, C and the installed prediction must each equal 10 on this example. This checks a known case and does not measure generalization.
 
 The Decision Tree model provides read-only traversal of a caller-supplied or
 fit-produced regression tree, its reference prediction, a bounded micro-batch
@@ -54,13 +56,71 @@ Reductions run in ascending source-row order, split candidates in
 `(feature value, source row)` order, and the fitted tree is invariant to a
 permutation of the selected multiset.
 
+The caller determines which training rows are eligible. For temporal data,
+include only observations whose features and targets were available at the
+fitting cutoff. Fit preprocessing on eligible training data and exclude
+held-out rows. Preserve feature order and compatible preprocessing when
+serving. Repeated selected indices give observations additional multiplicity
+in the objective. The fitter does not infer chronological eligibility,
+prevent leakage or establish statistical validity from row order.
+
 ### Growth and numerical policy
 
-Splits use the lower observed feature value (`<=` left), the endpoint-centered
-Neumaier-compensated SSE scorer, and the `16u` uncertainty interval. Growth is
-confidence-gated: it chooses the maximum production lower-bound gain, or stops
-at a leaf when no candidate has a positive computed lower bound. A leaf value is
-`c_parent + P/n`. Depth and leaf limits are successful stops; invalid config,
+For a node `S` containing `n_S` selected observations, let `ȳ_S` be its
+mean target. Repeated row indices contribute with their full multiplicity.
+The least-squares objective and ideal reduction for a parent `A` split
+into children `L` and `R` are
+
+```text
+SSE(S) = Σ_{i∈S} (y_i − ȳ_S)²
+Δ      = SSE(A) − SSE(L) − SSE(R)
+```
+
+The implementation uses endpoint-centered, Neumaier-compensated sums.
+For a target anchor `c_S`, define
+
+```text
+P_S = Σ_{i∈S} (y_i − c_S)
+Q_S = Σ_{i∈S} (y_i − c_S)²
+T_S = P_S² / n_S
+SSE(S) = Q_S − T_S
+```
+
+These identities hold in real arithmetic. Production evaluates them in
+the applicable profile precision using the numerical policies below.
+The parent anchor is the first target in ascending source-row order.
+For a candidate feature, the left and right anchors are the first and
+last targets in `(feature value, source row)` order respectively. The
+leaf prediction is `c_A + P_A / n_A`.
+
+Candidate thresholds use the lower observed feature value, with
+`feature <= threshold` routed left. The confidence calculation uses
+unit roundoff `u = 2^-53` for `f64` and `u = 2^-24` for `f32`:
+
+```text
+b_parent    = 16u · (Q_A + T_A)
+b_candidate = 16u · (((Q_L + T_L) + Q_R) + T_R)
+b_gain      = b_parent + b_candidate
+gain        = SSE(A) − (SSE(L) + SSE(R))
+lo          = gain − b_gain
+
+b_L = 16u · (Q_L + T_L)
+b_R = 16u · (Q_R + T_R)
+```
+
+The candidate bound scales the combined child expression once. The
+separate child bounds check numerical validity. After finite-value checks
+and applicable pure-node and stopping-limit decisions, a parent requiring
+split evaluation fails with `NumericalFailure` when its computed SSE is
+at most `b_parent`. A child SSE below its negative bound also causes
+`NumericalFailure`.
+
+Among otherwise eligible candidates, only a positive computed `lo`
+qualifies. The greatest `lo` wins, with equal values resolved by lower
+feature index and then lower threshold. When no candidate qualifies,
+the node becomes a leaf.
+
+Depth and leaf limits are successful stops; invalid config,
 capacity, allocation, and work-budget breaches are typed errors. Defaults are
 `min_samples_leaf=1`, `max_depth=16`, `max_leaves=1024`,
 `max_workspace_bytes=8 MiB`, and `max_split_evaluations=10_000_000`. The
@@ -108,9 +168,8 @@ all inputs. Cross-profile tree equality and universal accuracy are not claimed.
 
 ## Deferred capabilities
 
-- Classification (including Gini/Shannon and held-out probability checks),
-  persistence, artifacts, and bagging remain separate designs. The selected-row
-  boundary is the future bagger integration point.
+- Classification, probability estimates and standalone tree persistence remain deferred.
+- For ensemble fitting use [regression bagging](../../ensemble/bagging/README.md). Its member selection policy is separate from tree fitting.
 - A generic tree/arena/storage abstraction, public estimator trait, or
   micro-batch executor is out of scope.
 - No optimization or production-readiness claim is made.
@@ -276,12 +335,15 @@ speedup, or production readiness.
 - The numerical policy (`f32` substrate versus the `f64` statistics layer): the
   model uses the existing `f32` substrate because observations are already
   `Observation<Vector>`; a switch requires a measured requirement.
-- Classification, persistence, and bagging remain separate work.
+- Classification and standalone tree persistence remain separate work.
 - No optimization or production-readiness claim is made.
 
 ## References
 
 - [Model-family index](../../README.md)
 - [OLS canonical document](../../linear/ols/README.md)
-- [Vertical-slice evidence](../../../../docs/ML_VERTICAL_SLICES.md)
-- [Historical algorithm correctness audit](../../../../docs/ALGORITHM_CORRECTNESS_AUDIT.md)
+- [#24](https://github.com/Skybrique/seqvex/issues/24) owns Decision Tree
+  regression delivery and evidence. The
+  [design and plan approval record](https://github.com/Skybrique/seqvex/issues/24#issuecomment-7043183129)
+  identifies technical design `DT-REG-DR-0.5`, implementation plan
+  `DT-REG-IP-0.3` and the applicable clarifications.

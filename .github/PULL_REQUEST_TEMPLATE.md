@@ -69,7 +69,7 @@ Individual test cases are not GitHub issues; do not create one for traceability.
 
 ## Randomness
 
-<!-- Where a fixture or public RNG is involved; otherwise NOT APPLICABLE. See docs/RANDOMNESS.md §7.1. -->
+<!-- Where a fixture or public RNG is involved; otherwise NOT APPLICABLE. See docs/RANDOMNESS.md §7. -->
 
 - [ ] Fixture RNG equivalence and public entropy-based randomness reported separately
 
@@ -93,7 +93,7 @@ Benchmark evidence, where applicable:
 ## Documentation
 
 - [ ] Model/module README or rustdoc updated
-- [ ] Evidence entry recorded (`docs/ML_VERTICAL_SLICES.md` for algorithm slices)
+- [ ] Record applicable evidence in the owning issue or PR, including tested revision and limits. Check the model README and update the catalogue when public availability changes.
 - [ ] No documentation changes needed
 
 ## Audit / review status

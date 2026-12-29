@@ -1,6 +1,8 @@
+> **Historical reference only.** Instructions, status, paths, decisions and measurements below apply to the recorded scope. Do not use this file to authorize current work or infer present capabilities. For current guidance see [Current objectives](https://github.com/Skybrique/seqvex/issues) and applicable family planning records.
+
 # Seqvex Development Roadmap
 
-> **Mandatory model acceptance:** follow the [mandatory training-to-inference contract](DEVELOPMENT.md#model-training-and-valid-inference--mandatory). Historical prediction/reference slices are useful component evidence but are not completed models. Every selected model delivery must ingest training data, learn/fit, validate and infer from the learned result. No phase or optimization milestone waives this requirement.
+> **Mandatory model acceptance:** follow the [mandatory training-to-inference contract](../DEVELOPMENT.md#model-training-and-valid-inference--mandatory). Historical prediction/reference slices are useful component evidence but are not completed models. Every selected model delivery must ingest training data, learn/fit, validate and infer from the learned result. No phase or optimization milestone waives this requirement.
 
 > **This roadmap describes current development direction, not a fixed
 > architecture or delivery commitment.**

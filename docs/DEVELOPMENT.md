@@ -493,7 +493,7 @@ Every ML algorithm, including basic/reference implementations, must implement al
 | **C: Strict Compact** | `f32` input/preprocessing, learning arithmetic and floating learning state, retained parameters, inference arithmetic and outputs; no hidden `f64` solver or accumulation. |
 
 - Declare and validate precision at every input/preprocessing, arithmetic/floating learning-state, retained-parameter, inference/output, conversion and persistence boundary, including round-trip and resume behavior. Integer semantic values (counts, indices, labels and identifiers) retain their integer semantics; these requirements do not turn them into floating-point values. No silent precision downgrade, fallback or default change is permitted.
-- The current OLS `f32` input → `f64` solver → `f32` parameter/serving path is hybrid, neither native f64 nor strict Compact. It does not establish native-f64 input/preprocessing support for B. Report actual implemented paths and revision-linked evidence; missing required precision or applicable learning/inference paths are explicit prospective completion gaps. Preserve historical accepted milestones without treating them as evidence for the new paths. Implementation remains subject to the existing design, planning and authorization gates.
+- Classify each precision path by actual inputs, preprocessing, solver, state, retained parameters and serving arithmetic. An f32 input with an f64 solver and f32 serving is a hybrid path. It does not satisfy Path A because its input and serving boundaries are f32, Path B because its input boundary is f32, or Path C because its solver uses f64. Report coexisting paths and evidence separately. Record missing required paths as completion gaps. Preserve prior acceptance within its tested scope. Apply design, planning and authorization gates to changes.
 - Maintain separate technical-design and implementation-plan records. The design states the objective and mathematical learning equations; the plan references the specific approved design revision and maps its contracts to implementation tasks and verification. Each record identifies the governing revision, applicable requirements, justified non-applicability and unresolved conflicts.
 - For each precision path, declare single-observation, streaming, micro-batch and batch behavior separately for learning and inference. State whether the learning method supports immediate updates, ordered grouped updates or dataset fit/refit, with input/label availability, order, preprocessing and validation contracts. Method non-applicability requires mathematical justification; it is not a precision-profile waiver. Delivering chunks to a dataset fitter does not make it incremental. For temporal workflows, use only features, labels, preprocessing statistics and model-selection information available at the relevant prediction or fitting cutoff. Declare target horizons, delayed-label ordering, sequence boundaries and preprocessing fit/update timing; distinguish historical training/replay from live adaptation. Chronological row splitting and optional sequence metadata do not themselves establish causality, and stateful execution does not imply Markovian sampling.
 - Grouping must preserve the declared learning rule, required intermediate learning states and prediction/update interleaving, including the learned or serving version used for each prediction. Batch-averaged gradients evaluated at one shared starting state must not replace ordered SGD updates as an execution optimization, even without shuffling. Averaged gradients, reordering or reassociation that changes the learning rule or its declared numerical semantics is a separate variant requiring explicit design, independent verification and approval.
@@ -651,6 +651,8 @@ Ask:
 
 > **What invariant does this test protect?**
 
+Use [correctness guidance](CORRECTNESS.md) for independent controls and [audit procedures](AUDIT.md) to review evidence.
+
 ---
 
 # 18. Formatting and Clippy
@@ -671,48 +673,9 @@ Compilation success is not sufficient evidence of correctness.
 
 # 19. Performance Engineering
 
-Performance must be measured.
+Performance claims require measurements for the stated work, workload and environment. Distinguish time, throughput, allocation, retained and peak memory, and transfer costs. Zero allocation alone establishes no speed improvement. Include coordination and transfer costs when comparing accelerators and CPUs.
 
-```text
-Implement
-   ↓
-Verify correctness
-   ↓
-Benchmark
-   ↓
-Profile
-   ↓
-Identify bottleneck
-   ↓
-Optimize
-   ↓
-Benchmark again
-   ↓
-Keep or revert based on evidence
-```
-
-Potential surfaces include:
-
-- allocations;
-- cache locality/misses;
-- data layout;
-- alignment;
-- SIMD/vectorization;
-- branch behavior;
-- memory bandwidth;
-- synchronization;
-- contention;
-- copying;
-- CPU/accelerator transfer;
-- kernel launch overhead;
-- device utilization;
-- compiler/LLVM behavior.
-
-> **Zero allocation is not the definition of performance.**
-
-> **GPU execution is not automatically faster than CPU execution.**
-
-Do not make performance claims without appropriate benchmarks or profiling.
+Use [BENCHMARK.md](BENCHMARK.md) for measurement boundaries and evidence. Apply §33.3 before optimization and [OPTIMIZATION.md](OPTIMIZATION.md) for investigation, profiling, comparison and the decision to keep or revert a change.
 
 ---
 
@@ -732,29 +695,7 @@ Preserve the properties needed for efficient implementations:
 
 Specific mechanisms such as explicit SIMD, Rayon, CUDA, ROCm, NUMA-aware allocation, pinned memory, or zero-copy paths are implementation choices, not requirements for every component.
 
-Use this optimization ladder where relevant:
-
-```text
-correctness
-    ↓
-reference implementation
-    ↓
-benchmark
-    ↓
-profile
-    ↓
-data / layout optimization
-    ↓
-compiler / auto-vectorization
-    ↓
-explicit SIMD
-    ↓
-CPU parallelism
-    ↓
-accelerator / specialized backend
-```
-
-Not every workload should progress through every step.
+Use the [optimization sequence](OPTIMIZATION.md#3-follow-the-optimization-ladder) for the order of investigation. Preserve architectural options from the outset. A workload can stop at any justified stage.
 
 > **Hardware-aware design is an architectural constraint; hardware-specific optimization is an evidence-driven implementation decision.**
 
@@ -803,17 +744,7 @@ separately from design targets.
 
 AI-assisted development is expected, but AI must operate within this contract.
 
-Before modifying code, AI should:
-
-1. read relevant documentation;
-2. inspect the existing implementation;
-3. identify invariants;
-4. classify the change;
-5. distinguish settled/tentative/deferred decisions;
-6. choose the smallest useful change;
-7. explain consequential assumptions;
-8. run appropriate validation;
-9. document evidence for material decisions.
+AI-assisted changes follow the [same lifecycle](../FEATURE_DEVELOPMENT.md) as other changes. Inspect actual sources and consumers, identify invariants, classify the change and separate approved decisions from proposals. Explain consequential assumptions, choose the smallest change that satisfies the complete contract, perform applicable checks and preserve decision evidence.
 
 AI must not:
 
@@ -1267,7 +1198,7 @@ The purpose is to keep Issue scope deliberate and prevent duplicate, overly broa
 
 # 25. Deferred Decisions
 
-The following remain deliberately open until implementation experience provides evidence:
+The following framework-wide choices remain open. Verify the current scope of any approved local solution before changing it.
 
 - exact tensor/storage representation;
 - memory ownership model;
@@ -1280,7 +1211,7 @@ The following remain deliberately open until implementation experience provides 
 - graph/operator representation;
 - exact crate boundaries;
 - exact model trait hierarchy;
-- serialization format;
+- a shared serialization format across families, while existing model-local formats retain their compatibility obligations,
 - plugin architecture;
 - GPU backend strategy;
 - unified memory strategy;
@@ -1340,33 +1271,21 @@ Do not document speculation as fact.
 
 When a public API or implementation topology is provisional, say so explicitly.
 
+### Model documentation and record ownership
+
+The model README is the user-facing account of the implemented method. Explain the mathematics, actual solver or algorithm, input-to-output workflow, supported boundaries and recovery even when complete design and plan records are available. Apply the [handover checklist](../FEATURE_DEVELOPMENT.md#14-documentation-requirements). Keep the [catalogue](../src/models/README.md) concise.
+
+The owning issue indexes requirements, decisions, design and plan revisions, independent review, delivery and evidence. Preserve a separate technical design and implementation plan under the mandatory training contract. Record dated changes and outcomes with their owners. Link durable evidence rather than copying execution logs into user documentation. General programme and methodology guides may be published without an owning Issue using a meaningful documentation commit subject. Issue-specific development, implementation evidence and documentation changes belonging to an existing Issue remain subject to the applicable Issue-reference and traceability requirements in §24. This exception does not waive review, explicit approval of protected governance changes or separate publication authorization.
+
+For an existing delivery with an unavailable design or plan, assess each record separately. Document verified behavior from merged or released source, public examples and tests at an identified revision. Link available records and identify any access or evidence gap accurately. Distinguish a cited revision from a publicly available full record. Never invent rationale, review, approval, execution or completion. Recover existing records where possible. If required work began without its governing record, preserve it and obtain the missing record and review before further affected implementation. A README cannot confer retrospective approval.
+
+Each shared requirement has one owning source. Other documents link to the owner and explain local application. Material under [outdated/](outdated/) preserves past context. It carries no current instructions, permissions or acceptance status.
+
 ---
 
 # 28. Integration Discipline
 
-Before integrating a meaningful change:
-
-```text
-Understand
-   ↓
-Implement
-   ↓
-Format
-   ↓
-Test
-   ↓
-Clippy
-   ↓
-Benchmark/profile if relevant
-   ↓
-Review architecture impact
-   ↓
-Update documentation if the decision changed
-   ↓
-Integrate
-```
-
-A change is not complete merely because it compiles.
+Follow the [feature runbook](../FEATURE_DEVELOPMENT.md) for sequencing and approvals. Before integration verify scoped implementation, formatting, applicable tests and Clippy, applicable measurement evidence, architecture impact, documentation and independent review. Compilation alone cannot establish completion.
 
 Record the accepted PR-head SHA, the revision actually tested, the workflow run and required check conclusions. For PR merge-ref checks, verify that the tested revision combines the accepted head with the recorded base. Do not reuse results for an unrelated or superseded head/base combination. After merge, verify the merge SHA, delivered changes and applicable main-branch CI; keep pending or failed checks explicit.
 
@@ -1387,21 +1306,9 @@ Record the limits of any structural comparator: what it extracts, what it compar
 
 ---
 
-# 29. Current Development Priority
+# 29. Development priorities
 
-Build Seqvex from its foundations outward:
-
-1. Observation
-2. Ordering / sequence
-3. Streaming semantics
-4. State
-5. State transition
-6. Failure atomicity
-7. Minimal numerical primitives
-8. Single-observation semantics
-9. Bounded micro-batch semantics where demonstrated useful
-
-Do not begin by implementing the full ML/RL framework.
+Use the approved objective and current issue scope to select work. Preserve the [foundation dependencies](../ARCHITECTURE.md#28-foundation-dependencies). Deliver a usable, validated path for the selected task before adding speculative infrastructure. A roadmap entry alone grants no implementation or publication authority.
 
 ---
 
@@ -1468,11 +1375,16 @@ It is not measured by:
 | `README.md` | Project identity, vision, scope, and public orientation |
 | `ARCHITECTURE.md` | Architectural reasoning, system structure, and design decisions |
 | `DEVELOPMENT.md` | Development rules for humans and development agents |
-| `ROADMAP.md` | Current development direction and phase planning |
+| [CORRECTNESS.md](CORRECTNESS.md) | Mathematical, numerical, statistical and execution checks, evidence provenance and counting |
+| [RANDOMNESS.md](RANDOMNESS.md) | Draw ownership, entropy, sampling boundaries and replay |
+| [AUDIT.md](AUDIT.md) | Independent workflow and implementation assessment |
+| [BENCHMARK.md](BENCHMARK.md) | Measurement design, execution and interpretation |
+| [OPTIMIZATION.md](OPTIMIZATION.md) | Investigation sequence and measured comparisons |
+| [Model catalogue](../src/models/README.md) | Available models and user workflows |
 | `FAILURE_AND_RECOVERY.md` | Failure paths, state integrity, and recovery principles |
 | `CONTRIBUTING.md` | Contributor participation, classification taxonomy, and contribution process |
 | `FEATURE_DEVELOPMENT.md` | Operational feature-development runbook (lifecycle, decomposition, traceability, templates) that implements this contract |
-| AI-assisted development guidance | Tool-neutral guidance for development agents and AI-assisted repository work |
+| §22 and the feature runbook | Rules for AI-assisted changes |
 
 If another document conflicts with this development contract, determine whether the conflict is an outdated document, a deliberate architectural change, or a missing clarification.
 
@@ -1486,33 +1398,13 @@ Do not silently choose one interpretation.
 
 # 33. Algorithm Development Lifecycle
 
-Each substantive ML/RL algorithm should progress through a complete lifecycle:
-
-```text
-Research / mathematical specification
-  ↓
-Reference implementation
-  ↓
-Independent correctness audit
-  ↓
-Sequential / non-IID audit
-  ↓
-Numerical / statistical audit
-  ↓
-Performance measurement
-  ↓
-Local optimization when justified
-  ↓
-Documentation / integration
-```
-
-Optimization is not opened merely because an implementation exists. It requires correctness evidence, a measured bottleneck, and a local optimization that does not silently establish a deferred architectural decision.
+Follow [FEATURE_DEVELOPMENT.md](../FEATURE_DEVELOPMENT.md) for sequencing through integration. For a substantive algorithm, establish the mathematical and learning contract in the reviewed technical design, approve its separate implementation plan and authorize scope before coding. Require independent correctness, numerical, statistical and applicable sequential or non-IID assessment, user documentation and integration verification. Require performance and resource measurements appropriate to the declared workload and supported operating boundaries. The absence of a performance claim does not waive applicable measurement or acceptance requirements. Apply §33.3 to proposed optimization.
 
 ## 33.1 Five-Algorithm Architecture Gate
 
 After the fifth algorithm completes its lifecycle, perform a **post-five Pre-Hardware Optimization Audit** across the algorithms and shared execution infrastructure.
 
-This is distinct from an earlier or partial audit performed before the five-algorithm set is complete.
+This is distinct from an earlier or partial audit performed before the five-algorithm set is complete. Identify five qualifying lifecycles and their accepted evidence before claiming the gate is met. A module count or historical component audit alone is insufficient. Escalate unresolved scope. Apply §3 independently to later changes that trigger architecture review.
 
 The post-five audit should examine:
 
@@ -1571,4 +1463,4 @@ OPEN QUESTION
 
 Do not present an inference as a measurement, an assumption as a fact, or a provisional decision as a settled architectural decision.
 
-The repository-evidence boundary — verifying what actually exists before planning or implementing, and distinguishing `FACT` / `APPROVED DESIGN` / `PLANNED` / `HISTORICAL` / `INFERENCE` / `UNKNOWN` — is operationalized in [`FEATURE_DEVELOPMENT.md`](../FEATURE_DEVELOPMENT.md) §8.
+The repository-evidence boundary — verifying what actually exists before planning or implementing, and distinguishing `FACT` / `APPROVED DESIGN` / `PLANNED` / `HISTORICAL` / `INFERENCE` / `UNKNOWN` — is operationalized in [`FEATURE_DEVELOPMENT.md`](../FEATURE_DEVELOPMENT.md) §8. Use [Correctness §11](CORRECTNESS.md#11-validation-levels-and-review) separately for execution status, provenance and counting. A decision can be approved while verification remains pending.

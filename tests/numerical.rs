@@ -1,8 +1,6 @@
 //! Contract tests for the minimal numerical foundation (`f64` statistics).
 //!
-//! The panic contract and edge semantics are documented in
-//! `src/foundation/numerical/statistics.rs` and in
-//! `docs/KILO_CONNECTOME_SPRINT_REVISED.md` §9.
+//! See `src/foundation/numerical/statistics.rs` for panic and edge semantics.
 
 use seqvex::foundation::numerical;
 

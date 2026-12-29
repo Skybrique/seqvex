@@ -3,8 +3,7 @@
 //!
 //! # Gate convention
 //!
-//! This module implements exactly one convention
-//! (`docs/KILO_CONNECTOME_SPRINT_REVISED.md` §14.3):
+//! This module implements the following gate convention. See `src/models/recurrent/README.md`.
 //!
 //! ```text
 //! z_t = sigmoid(W_z x_t + U_z h_{t-1} + b_z)

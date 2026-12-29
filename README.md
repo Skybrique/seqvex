@@ -365,8 +365,8 @@ use the measurement stages when relevant.
   humans and AI-assisted work (the canonical development contract).
 - [`FEATURE_DEVELOPMENT.md`](FEATURE_DEVELOPMENT.md) — the operational
   runbook for taking a feature, algorithm, or function from issue to merge.
-- [`ROADMAP.md`](docs/ROADMAP.md) — current development direction and phase
-  planning; intentionally non-contractual.
+- [Model catalogue](src/models/README.md) — tasks, learning methods and user workflows.
+- [Issues](https://github.com/Skybrique/seqvex/issues) — current objectives, decisions and evidence.
 - [`FAILURE_AND_RECOVERY.md`](docs/FAILURE_AND_RECOVERY.md) — failure
   paths, state integrity, and recovery principles.
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) — contribution principles and
@@ -438,7 +438,7 @@ Before making a substantial change, read:
 2. [`DEVELOPMENT.md`](docs/DEVELOPMENT.md)
 3. [`FEATURE_DEVELOPMENT.md`](FEATURE_DEVELOPMENT.md)
 4. [`FAILURE_AND_RECOVERY.md`](docs/FAILURE_AND_RECOVERY.md)
-5. [`ROADMAP.md`](docs/ROADMAP.md), where the change affects current phase work
+5. The affected module README, owning issue and applicable design and plan revisions
 6. [`CONTRIBUTING.md`](CONTRIBUTING.md)
 
 Architecture changes should be supported by a concrete problem, evidence,

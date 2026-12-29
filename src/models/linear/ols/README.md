@@ -4,9 +4,11 @@ This is the canonical OLS algorithm document. It describes user behavior, mathem
 
 The initial scope is dense, unweighted ordinary least squares with one scalar numeric response per observation, any supported number of input features and an optional intercept. Serving uses an immutable predictor, with streaming first and caller-bounded micro-batching as the additional execution mode. Periodic refitting and deliberate model acceptance are distinct from incremental learning. Ridge, Lasso, logistic classification with declared regularization support and RLS retain their own contracts. **([#23](https://github.com/Skybrique/seqvex/issues/23))**
 
-This README does not replace the Architect technical design or the Planner implementation plan. Those are separate, issue-linked deliverables reviewed before the Coder starts the affected implementation. References to issues identify requirement owners, not completion.
+The fitter uses column-pivoted QR. Choose `fit_f64` for native f64 learning and `fit_f32` for strict f32 learning. For f32 deployment after f64 learning, use checked conversion from the learned f64 result. The legacy `fit` path uses mixed precision and supplies the artifact v1 construction route. Typed A/B/C results do not expose that route.
 
-**Explicitly deferred:** caller-side preparation/partition helpers (`PreparedData`/`WorkflowKind`, T10a), ordering/shuffle facilities (T10b), and formal cross-precision numerical-envelope certification. These do not block the accepted baseline. OLS performs no implicit shuffle; the prohibition on shuffling ordered workflows is retained. Requirement and design-question lists below preserve their original planning context alongside current-status clarifications; they do not reopen the deferred work.
+Run `cargo run --locked --example fit_profiles` from the repository root. The example fits five rows and evaluates three held-out rows. This fixture checks arithmetic and extrapolation. It cannot establish future accuracy.
+
+**Explicitly deferred:** caller-side preparation/partition helpers (`PreparedData`/`WorkflowKind`, T10a), ordering/shuffle facilities (T10b), and formal cross-precision numerical-envelope certification. These do not block the accepted baseline. OLS performs no implicit shuffle; the prohibition on shuffling ordered workflows is retained. The requirement lists below and the revision-pinned original design questions linked in §13 preserve their historical planning context. They do not reopen deferred work.
 
 | Requirement owner | Responsibility |
 |---|---|
@@ -101,7 +103,23 @@ The separate legacy Salary example requires a caller-supplied CSV path (position
 cargo +1.85.1 run --locked --example fit_salary -- examples/data/Salary_dataset.csv
 ```
 
-**Salary evaluation/data boundary:** when provided, the example holds out zero-based CSV positions where `position % 5 == 4`; it does not shuffle or use an RNG. The inspected 30-row local sample yields 24 training and 6 held-out rows. It is not part of the authored A/B/C fixture, and this repository does not establish its provenance, redistribution permission, currency, salary period, or temporal meaning. The interleaved partition is an end-to-end legacy demonstration, not chronological evaluation or production-readiness evidence. CSV row position and years of experience do not establish observation time. An empty held-out partition is rejected before fitting/indexing/RMSE. The synthetic benchmark's fixed-seed LCG is separate from this example and from the fitter.
+**Salary evaluation and data boundary.** The repository includes
+`examples/data/Salary_dataset.csv`. See the
+[example dataset documentation](../../../../examples/data/README.md)
+for the recorded source, version, dataset terms and SHA-256.
+
+The example holds out zero-based CSV positions where `position % 5 == 4`.
+It performs no shuffling or random draws. The supplied 30-row snapshot
+yields 24 training and 6 held-out rows. This dataset is separate from
+the authored A/B/C fixture. The example makes no assumptions about
+salary currency, salary period or temporal meaning.
+
+The interleaved partition demonstrates the legacy end-to-end workflow.
+It does not establish chronological evaluation or production readiness.
+CSV row position and years of experience do not establish observation
+time. The example rejects an empty held-out partition before fitting,
+indexing or calculating RMSE. The synthetic benchmark's fixed-seed LCG
+is separate from this example and from the fitter.
 
 `weights()` and `bias()` expose the supplied parameters; they do not establish a durable artifact format. The former classic import paths have been removed; use `seqvex::models::linear::ols::{LinearRegression, RegressionError}`. User-facing examples and rustdoc belong to [#43](https://github.com/Skybrique/seqvex/issues/43).
 
@@ -341,40 +359,13 @@ The current crate forbids unsafe code, while standing policy permits justified l
 
 ## 12. README maintenance and completion links
 
-- Keep scope/API/fitting/execution/failure/examples accurate with the implementation delivery and link its tested revision. Rustdoc and working examples are part of the same workstream. **([#43](https://github.com/Skybrique/seqvex/issues/43))**
-- Maintain mathematical formulas, tolerances, rank policy, oracle links and numerical limits beside the independent evidence. **([#44](https://github.com/Skybrique/seqvex/issues/44))**
-- Maintain temporal assumptions, eligibility examples, regimes and evaluation limitations beside their evidence. **([#45](https://github.com/Skybrique/seqvex/issues/45))**
-- Maintain performance tables, workload/provenance links and memory distinctions beside the measurement delivery. **([#46](https://github.com/Skybrique/seqvex/issues/46))**
-- Maintain the parent acceptance/dependency/milestone map and final integration review. A linked issue alone is not proof that its requirement is implemented or validated. **([#23](https://github.com/Skybrique/seqvex/issues/23))**
-
-The sections address the runbook's algorithm/problem, mathematics, assumptions/regimes, learning, execution/state, streaming/grouping, validation, performance/memory, API/examples, limitations and edge-case requirements.
+For the fitted API and deployment boundary see [#43](https://github.com/Skybrique/seqvex/issues/43). Consult [#44](https://github.com/Skybrique/seqvex/issues/44) for numerical checks, [#45](https://github.com/Skybrique/seqvex/issues/45) for temporal validation and [#46](https://github.com/Skybrique/seqvex/issues/46) for measurement scope and limitations.
 
 ## 13. Architect design and Planner plan
 
-The governing lifecycle is defined by [FEATURE_DEVELOPMENT.md](../../../../FEATURE_DEVELOPMENT.md), particularly its roles, lifecycle and documentation sections, and [DEVELOPMENT.md](../../../../docs/DEVELOPMENT.md). The README supplies requirements and declared user behavior; its tables and candidate options are inputs to design, not approval to implement.
+[#23](https://github.com/Skybrique/seqvex/issues/23) indexes the objective and decisions. The [original design questions](https://github.com/Skybrique/seqvex/blob/e0cecd39e29800f4548a96fc87579eaaedf5b60b/src/models/linear/ols/README.md#L352-L377) preserve alternatives considered for this delivery. See §3 for the implemented solver and numerical policy. The OLS artifact contract applies only to the documented OLS path.
 
-| Deliverable | Responsible role | Required contents | Review boundary |
-|---|---|---|---|
-| Technical design | Architect | Exact mathematics and supported envelope; public API; solver alternatives; precision/rank policy; ownership/lifetimes/capacities; artifact and failure/recovery contracts; architecture impact; risks, evidence and deferred decisions | Reviewed before Planner implementation sequencing; accepted decisions recorded or linked in #23 |
-| Implementation plan | Planner | Approved design revision; issue-owned tasks; concrete source/module/Cargo target map; dependencies and order; meaningful validation/oracles; acceptance evidence; example/documentation work; independent-review handoff and stop conditions | Reviewed before Coder implementation; cannot redesign or silently settle unresolved choices |
-| Implementation and evidence | Coder | Only the approved design and plan; code, tests, user examples and accurate documentation | Independent Code Reviewer assesses applicable correctness, architecture, mathematics, temporal and operational evidence |
-
-The full technical design and implementation plan each have an identifiable revision and a durable issue-linked location. [#23](https://github.com/Skybrique/seqvex/issues/23) is the decision/traceability entry point; [#43](https://github.com/Skybrique/seqvex/issues/43) links the affected implementation tasks. A requirements checklist, folder map, generated example or passing test run does not substitute for either deliverable. For a small change, both layers may be concise, but their responsibilities and reviews remain explicit. **([#23](https://github.com/Skybrique/seqvex/issues/23))**
-
-**Historical pre-implementation question table:** the implemented baseline is accepted following the design and scoped reviews. Preparation/partition helpers, ordering/shuffle facilities and formal numerical certification are explicitly deferred. The original questions below retain their planning context; they are not a claim that all broader lifecycle or production requirements have been implemented.
-
-| Design question | Required decision/evidence | Owner |
-|---|---|---|
-| Objective, input and intercept | Row/target ownership and shapes, feature count, optional intercept, supported data sizes and capacity | #23; implementation #43 |
-| Solver and rank | Compare rank-aware QR and SVD approaches, dependency/resource cost and reversal cost; define threshold/scale interpretation and rank-deficient/underdetermined outcomes; no default inversion of normal equations | #23; validation #44 |
-| Fitting precision and conversion | Evaluate numerical need/cost of a separate fitting precision, including a possible f64 workspace; preserve the current ordered f32 predictor and validate conversion | #23; implementation #43; validation #44; measurements #46 |
-| Resource ownership | Immutable active parameters; isolated mutable fitting resources; retention, passes, lifetimes, bounds, release points and old/candidate overlap | #23; implementation #43; measurements #46 |
-| Public API and failures | Concrete local fit/result/diagnostic types, error precedence, capacity/allocation limits and unsupported inputs | #23; implementation #43 |
-| Artifact and acceptance | Format/version/precision/limits; feature order and transform linkage; validation before installation; failed-candidate preservation; in-flight model policy and retry/restart boundaries | #23; implementation #43 |
-| Temporal workflow | Task/horizon, availability, cutoff, training-only transforms, overlapping evaluation and declared statistical assumptions | #23; validation #45 |
-| Performance acceptance | Representative fitting/serving workloads and budgets, memory distinctions, sampling/provenance and justified repeats | #23; evidence #46 |
-
-Run the applicable critical architecture review before choices affecting ownership, workspace, synchronization, memory/device placement or other governed architectural boundaries are implemented. A scoped OLS artifact/recovery contract must not silently standardize storage, supervision or publication for the whole project. **([#23](https://github.com/Skybrique/seqvex/issues/23))**
+The [technical design v0.16 acceptance](https://github.com/Skybrique/seqvex/issues/23#issuecomment-6058314140) and [corrected implementation-plan review](https://github.com/Skybrique/seqvex/issues/23#issuecomment-6061665027) record separate design and planning decisions for OLS fitting. These links identify review records. The complete underlying design and implementation-plan documents are not reproduced here.
 
 ## 14. Local code, tests and examples
 
@@ -469,10 +460,9 @@ The pre-migration `classic` README recorded the fixed-coefficient prediction ben
 - [Development contract](../../../../docs/DEVELOPMENT.md)
 - [Architecture](../../../../ARCHITECTURE.md)
 - [Failure and recovery](../../../../docs/FAILURE_AND_RECOVERY.md)
-- [Streaming ML programme draft](../../../../docs/STREAMING_ML_DESIGN.md)
-- [Correctness methodology draft](../../../../docs/CORRECTNESS.md)
+- [Correctness methodology](../../../../docs/CORRECTNESS.md)
 - [Fitter](fit/mod.rs), [artifact implementation](artifact.rs), [predictor and checked serving](predict.rs)
 - [Independent references](tests/oracle.rs), [fitter tests](tests/fitting.rs), [artifact tests](tests/ols_artifact.rs), [checked-serving tests](tests/checked_serving.rs) and [temporal-selection tests](tests/ols_temporal.rs)
 - [CSV workflow example](examples/fit_salary.rs), [fitting/resource benchmark](benches/fit.rs), [public-contract tests](tests/public_contract.rs) and [prediction benchmark](benches/execution.rs)
-- [Historical algorithm correctness audit](../../../../docs/ALGORITHM_CORRECTNESS_AUDIT.md) — historical evidence, not fitter acceptance
+- Original component evidence and reconciliation in [#27](https://github.com/Skybrique/seqvex/issues/27)
 - [LAPACK least-squares guide](https://www.netlib.org/lapack/lug/node27.html) — solver-policy background, not a backend selection

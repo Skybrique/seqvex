@@ -31,7 +31,21 @@ feature metadata, one index/width traversal, workspace/capacity, duplicate
 diagnostics, non-finite values, target envelope, spec, then work preflight.
 The first applicable typed failure wins before tree construction.
 
+Feature row `i` corresponds to target `i`. Supply consistent feature
+dimensions and preserve feature order and compatible preprocessing when
+serving. `eligible_rows` must contain unique training-row indices.
+Duplicate indices are rejected.
+
+For temporal data, the caller must establish feature and target
+availability at the fitting cutoff, fit preprocessing only on eligible
+training observations and exclude held-out rows. The fitter does not
+infer chronological eligibility or prevent leakage. Deterministic
+candidate ordering does not establish statistical validity for dependent
+observations.
+
 ## Learning rule
+
+For target y and raw score F the per-row loss is ½(F − y)². Its gradient is F − y and its curvature is 1. Summed curvature therefore equals the row count. Fit each tree against current gradients and add its leaf contribution before the next round. Prediction starts at the learned initial score and adds one leaf contribution per tree in training order.
 
 The initial score is the checked compensated mean target:
 `F0 = mean_T(y)`. The current gradient is `g = F - y`; the fitted tree partitions
@@ -147,6 +161,51 @@ partial checkpointing, warm starts, incremental updates, device execution,
 and a durable model registry are deferred. The large single-batch capacity
 work is a separate design record and is not claimed here.
 
+## Public API and configuration
+
+```rust
+use seqvex::models::trees::gradient_boosting::{
+    GradientBoosting, GradientBoosting64,
+    GradientBoostingSpec32, GradientBoostingSpec64,
+    GradientBoostingLimits, GradientBoostingArtifactLimits,
+    ServingProfile, fit_f32, fit_f64,
+};
+```
+
+Construct the applicable `GradientBoostingSpec64` or
+`GradientBoostingSpec32` with
+`new(rounds, max_depth, max_leaves, min_samples_leaf, lambda, gamma, learning_rate)`.
+
+| Parameter | Meaning |
+|---|---|
+| `rounds` | Fixed number of boosting rounds |
+| `max_depth` | Maximum depth of each regression tree |
+| `max_leaves` | Maximum leaves per tree |
+| `min_samples_leaf` | Minimum child observation count |
+| `lambda` | L2 leaf penalty in row-count units |
+| `gamma` | Per-split gain penalty |
+| `learning_rate` | Shrinkage applied to each learned leaf contribution |
+
+Configure fitting resource bounds through `GradientBoostingLimits`.
+Both fit functions take feature rows, targets, eligible row indices and
+the applicable specification.
+
+| Profile | Training and serving |
+|---|---|
+| A | `fit_f64` produces a `GradientBoosting64` model |
+| B | `GradientBoosting64::to_serving_f32` produces a checked `GradientBoosting` serving candidate |
+| C | `fit_f32` produces a native `GradientBoosting` model |
+
+Use `predict` or `predict_batch` for inference. `export_to()` produces
+the SXGB artifact bytes. Restore A with
+`GradientBoosting64::import_from(bytes, limits)`. Restore B or C with
+`GradientBoosting::import_from(bytes, expected, limits)`, supplying
+`ServingProfile::B` or `ServingProfile::C` and
+`GradientBoostingArtifactLimits`. Install a candidate only after fitting, conversion or artifact import
+has succeeded and the caller has completed any required acceptance
+checks. Artifact import validates the serialized model before returning
+the candidate. Installation remains the caller's responsibility.
+
 ## Tests and example
 
 Targeted tests cover admission and precedence, duplicate diagnostics, budget
@@ -166,6 +225,20 @@ cargo run --locked --example gradient_boosting_regression -- \
   examples/data/displacement_time_offset.csv "$run_dir/evidence"
 cargo bench --locked --bench gradient_boosting --no-run
 ```
+
+The [runnable example](../../../../examples/gradient_boosting_regression.rs)
+reads the eight-row
+[teaching CSV](../../../../examples/data/displacement_time_offset.csv).
+`DisplacementMeters` is the single feature and `TimeOffsetSeconds` is
+the target. The example uses four rounds, maximum depth two, four leaves,
+minimum leaf count one, `lambda = 0`, `gamma = 0` and `learning_rate = 0.5`.
+
+It fits A and C, derives B by checked conversion, validates SXGB round
+trips and predicts at `6.5`. The output directory contains `manifest.txt`,
+`predictions.csv` and `status.txt`. The example checks each profile's
+prediction against its own restored artifact. Native A and C fitting can
+select different splits after rounding. The example does not establish
+cross-profile equality, predictive quality or performance.
 
 The example is the runnable data → fit → validate → predict workflow. Its
 evidence directory must be absent or empty; `mktemp -d` gives a fresh parent.
@@ -201,38 +274,16 @@ or large-row claim.
 
 ## Measured evidence
 
-No production learning-algorithm change, release timing guarantee, numerical
-memory ceiling, asymptotic-complexity proof or Histogram Boosting design claim
-is made. Separately authorized Seqvex #139 evidence accepted prefix-42 as
-terminal diagnostic benchmark evidence: legacy compatibility cells 01-02,
-periodic timing cells 03-26 (W1 A, W2 A and W2 C unstable under the methodology
-instability rule; exploratory slopes are unsuitable for design decisions), and
-periodic memory cells 27-42 (two identical repetitions per point; RSS
-unavailable; W1-W4 fixture/start baselines 345911/1101623/4124472/8154936 bytes;
-A/C incremental fit peaks 269895/209327, 811351/616431, 2887975/2174575 and
-5641687/4239791 bytes; A-to-C reductions 22.44%-24.85%; per-training-row
-incremental memory declines over W1-W4). The accepted evidence includes the
-cell 29 pre-evidence invocation exception and disclosed cell 27/28
-retrospective limitations, and records no measured cells 43-50. No further
-benchmark execution is authorized; profiling, replay (cells 43-50),
-host/attribution qualification and representative split-search attribution are
-deferred/unqualified. Prefix-42 measurements remain attributed to the original
-measured candidate (`harness f0eccccf21d5f1d1fb9679cfc39a5d372c2ff9c71839ec092b56fdab0d9e2729`,
-executable `d7cf6a622812fadf12557fcefd5b42cdc63416f569215de32c997b64aa18fa4f`).
-The repository delivery harness
-`37c95543e977c592641c55c38a5b76249eb808e2dd4b986902bdcadb1f9c08ce`
-differs from the archived measured harness only by rustfmt layout and two
-equivalent `while let` sentinel-loop rewrites, and its rebuilt executable is
-`282e6bb6e968d2d7fdd25e96b2d2bfe2315f4e874eda4c41877f0bd385b003fe`;
-A/C `fit`/`mem-fit` dry-run outputs matched prior verification without claiming
-binary identity or measured-mode equivalence. Accepted raw/consolidated
-evidence and the local delivery clarification (`24f70c6f…`) and harness
-correction (`6a2eed10…`, hunk clarification `c769f3f3…`) manifests live only in
-ignored `target/` roots and are absent from a clean clone; see the pilot README
-for detailed provenance and external-record prerequisites. The P5
-representative benchmark target remains separate, and any new measurement
-requires its own authorization, revision/toolchain/machine binding and raw
-evidence.
+The release baseline in [#131](https://github.com/Skybrique/seqvex/issues/131) and the scaling investigation answer different questions. The representative 100,000-row, 16-feature Profile A median was 49.785 s against 30 s. The measurements do not isolate split-search cost or establish a histogram design. The [pilot guide](../../../../benches/gb-scaling-pilot/README.md) describes evidence unavailable in a clean checkout.
+
+The [representative measurement record](https://github.com/Skybrique/seqvex/issues/139#issuecomment-7845469036)
+identifies the executable used for the 49.785 s median. The periodic
+prefix-42 pilot used a separate measured executable. The pilot guide
+records the measured and delivered harness identities and the rebuilt
+executable. These historical results do not establish binary identity,
+measured-mode equivalence or performance of the current build.
+
+See [#139](https://github.com/Skybrique/seqvex/issues/139) and the [original measurement record](https://github.com/Skybrique/seqvex/blob/e0cecd39e29800f4548a96fc87579eaaedf5b60b/src/models/trees/gradient_boosting/README.md#L204-L235) for workload, provenance and limitations.
 
 **References:**
 

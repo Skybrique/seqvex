@@ -152,5 +152,5 @@ lifecycle.
 - [Model-family index](../../README.md)
 - [OLS canonical document](../../linear/ols/README.md)
 - [Decision Tree canonical document](../../trees/decision_tree/README.md)
-- [Vertical-slice evidence](../../../../docs/ML_VERTICAL_SLICES.md)
-- [Historical algorithm correctness audit](../../../../docs/ALGORITHM_CORRECTNESS_AUDIT.md)
+- [Vertical-slice evidence](../../../../docs/outdated/ML_VERTICAL_SLICES.md)
+- [Historical algorithm correctness audit](../../../../docs/outdated/ALGORITHM_CORRECTNESS_AUDIT.md)

@@ -6,17 +6,14 @@ Apply the [mandatory training-to-inference contract](DEVELOPMENT.md#model-traini
 
 Raise unresolved failure cases and recovery/numerical assumptions to the maintainer before affected work proceeds; follow the [failure decision rule](DEVELOPMENT.md#calculation-failures-and-error-handling--mandatory). Record rejected operations explicitly without substituting successful predictions.
 
-> **Status:** PROPOSED DRAFT v1, 2026-10-06, Asia/Singapore; for review.
-> **Repository location:** docs/CORRECTNESS.md.
-> **Authority:** Standing-process proposal subordinate to DEVELOPMENT.md, FEATURE_DEVELOPMENT.md, FAILURE_AND_RECOVERY.md and applicable algorithm contracts.
-> **Source checkpoint:** rust-development at 61bca3156997b90671599fbeb48121c8284be899.
-> **Boundary:** This file is a proposed methodology guide, subordinate to the governing development and algorithm contracts. It does not retroactively add acceptance conditions to existing issues.
+> **Status** — Standing correctness and validation methodology.
+> **Authority** — Apply the [engineering contract](DEVELOPMENT.md), [feature lifecycle](../FEATURE_DEVELOPMENT.md), [failure policy](FAILURE_AND_RECOVERY.md) and approved algorithm contracts. This guide explains how to test claims within that scope. It creates no retrospective approval or new acceptance condition for earlier deliveries.
 
 ## 1. Purpose and evidence limits
 
 Establish how an algorithm implementation can be justified as correct within a declared scope. Use the Common Audit Core plus algorithm-specific analysis already described in DEVELOPMENT.md Sections 33.2-33.4.
 
-This guide is different from ALGORITHM_CORRECTNESS_AUDIT.md. That report records findings for named audited revisions; this guide describes a repeatable evidence process. Preserve historical audit revisions, findings and limitations.
+Use the owning issue and reviewed revision for findings. A prior audit supports a current claim only after an explicit applicability check under §11.
 
 Passing tests does not prove absence of every defect, universal predictive accuracy or readiness for every deployment. A review verdict must name the implemented task, numerical/data envelope, failure contract, checked revision, actual evidence and limitations.
 
@@ -70,13 +67,14 @@ These are design prompts, not a mandatory identical test suite for every algorit
 |---|---|
 | OLS/Ridge | Small analytic solutions; residual/optimality checks; rank/conditioning; correct penalty and intercept treatment |
 | Lasso | Known sparse solutions; KKT/subgradient conditions; scaling, convergence and boundary behavior |
-| Logistic classification | Stable loss/probabilities; gradient/optimality; class mapping and specified regularization |
+| Logistic classification | Check stable loss, probabilities, label mapping, gradients and regularization. Exercise extreme margins and threshold equality. Distinguish probability quality, threshold decisions and calibration. |
+| Grouped ranking | Use small groups with known ordering, ties, pair contributions and metric changes. Check group integrity, zero ideal gain, cutoff behavior and held-out groups. Distinguish the training objective from the evaluation metric. |
 | RLS | Independent scalar recurrence and aligned weighted least-squares comparison; forgetting, excitation, conditioning and long horizon |
 | GRU predictor | Independent recurrence; gates/reset/order; task head; actual training objective, gradients and truncation policy required for complete model acceptance |
 | Decision Tree | Hand-computed split objectives and predictions; thresholds/ties, stopping, leaf values and task-specific statistics |
 | Hoeffding Tree | Statistics, split criterion and bound computation; selected variant assumptions; capacity, class growth and declared drift behavior |
 | Bagging/Random Forest | Sampling/member identity, aggregation and base-learner evidence; whole-ensemble failure and RNG progress |
-| Gradient-boosted trees | Loss, residual/gradient construction, sequential stage updates, weighting and stopping |
+| Gradient-boosted trees | Check scaling, independent per-round predictions, gradients, curvature where used, split scores, leaf updates, shrinkage and stopping. Distinguish row count from summed curvature. |
 | KNN | Hand-computed distances/neighbors; weighting/ties; classification/regression outputs; retained-set lifecycle |
 | K-means | Assignment and centroid updates; specified objective; initialization, empty clusters and selected incremental/replay method |
 
@@ -152,9 +150,7 @@ Test independent stream isolation, declared shared-learner ordering, model-versi
 
 Race-free code can still update the wrong model version or process observations twice. Stress tests are evidence, not proof of every interleaving. Use targeted concurrency-model tools or sanitizers when justified by a concrete risk and supported platform; do not impose an unrelated dependency on every algorithm.
 
-CURRENT: RANDOMNESS.md covers caller-owned parameter-value generation only. It excludes sampling, resampling, shuffling and data reordering and forbids global/thread-local/model-owned generators within that facility. Future ensemble sampling requires a separate architecture decision; this guide does not expand the existing facility.
-
-For an approved future sampling design, check logical member seed identity, draw order, retries, checkpoint restoration and determinism scope. Scheduling should not accidentally select different samples where reproducibility is promised. No cross-version or cross-hardware bitwise promise follows from a seed alone.
+Apply [RANDOMNESS.md](RANDOMNESS.md). Test seed source, draw mapping, order and replay scope. For sampling verify eligibility before drawing, multiplicities, unit integrity, presentation order and exclusion of held-out rows. For ensembles test member identity and retry behavior. Cover entropy failures where supported. Verify promised scheduling and checkpoint invariants independently. A fixture cannot establish production randomness or universal replay.
 
 ## 10. Optimization correctness and performance evidence
 
@@ -164,11 +160,35 @@ Check vector tails, bounds, target dispatch/fallback, layout conversions, reduct
 
 Run complete-workflow checks as well as kernel comparisons. Preprocessing, transfers, completion synchronization, output association and commit acknowledgement remain part of correctness.
 
-Measure release latency and throughput, memory and allocations with a declared region and equivalent useful work. Timing-window variability is not event-level tail latency. Parallel work must finish within the measured completion boundary.
+Use [BENCHMARK.md](BENCHMARK.md) for equivalent work, synchronization, timing, allocation and memory evidence. Check that the measured result is the validated output.
 
 For learned models, preserve training policy and stopping/quality criteria. A faster result caused by fewer updates or lower quality is a different trade-off, not an equivalent speedup.
 
-Use the interaction checklist in STREAMING_ML_DESIGN.md Section 16. Recheck changed ownership, synchronization, numerical or representation assumptions.
+For each changed path identify invariant inputs, output identity, ownership, synchronization, numerical order, publication boundary and failure progress. Check whether a local choice constrains future representation, concurrency or backends. Record material constraints, rationale and missing evidence. Escalate architecture decisions under [Development §3](DEVELOPMENT.md).
+
+### Cross-option interaction review
+
+Assess interactions between applicable engineering choices before accepting a change. Consider the following where relevant.
+
+| Interaction | Required review |
+|---|---|
+| Parallel work and state | Ownership, ordering, isolation, partial progress and recovery |
+| Scheduling and randomness | Draw ownership, stream advancement, replay and schedule dependence |
+| SIMD and numerical policy | Precision, reduction order, rounding, thresholds and equivalent results |
+| Worker count and memory | Scratch space, retained state, cache pressure, bandwidth and resource limits |
+| Queueing and micro-batches | Bounds, flush conditions, deadlines, ordering, cancellation and full-capacity behaviour |
+| Buffer reuse and lifetimes | Aliasing, stale state, model versions and placement assumptions |
+| Layout, APIs and persistence | Compatibility, conversion costs and freedom to change internal representation |
+| Allocators and instrumentation | Allocation ownership, measurement overhead and application allocator choice |
+| Panic policy and recovery | Process termination, durable committed progress and restart guarantees |
+| CPU features and deployment | Instruction availability, dispatch, build targets and portable fallback |
+| Backends and failure | Transfers, completion synchronization, asynchronous errors and commit acknowledgement |
+
+For each material interaction, record compatibility, required adaptation, incompatibility with the current scope or an open decision. Identify supporting evidence, practical consequences, viable alternatives and reversal costs in the existing decision or review record.
+
+Reassess affected interactions after material changes to ownership, interfaces, execution, numerical policy or representation, and during applicable family audits. Escalate unresolved architectural decisions under [Development §3](DEVELOPMENT.md). Where feasibility evidence is missing for a high-reversal-cost decision, obtain separate authorization for a bounded investigation before implementation approval.
+
+An unresolved affected invariant blocks the affected change. Independent work may continue. An identified optimization opportunity alone does not mandate abstraction, optimization or implementation.
 
 ## 11. Validation levels and review
 
@@ -214,19 +234,8 @@ Embed this record in the owning issue-linked design/review; do not file a separa
 
 A reused result requires source/contract applicability checks. A documentation-only change does not make a historical execution a new run.
 
-## 13. Adoption and source references
+## 13. Related guidance
 
-This proposal adds a teaching/evidence guide, not a new mandatory audit framework, API or issue hierarchy. Canonical conflicts require notification and an explicit authorized decision. A guide edit cannot silently settle deferred architecture or change an existing issue's acceptance.
-
-Relevant checkpoint sources:
-
-- [DEVELOPMENT.md](https://github.com/Skybrique/seqvex/blob/61bca3156997b90671599fbeb48121c8284be899/docs/DEVELOPMENT.md), especially Sections 3, 17, 19, 24 and 33.
-- [FEATURE_DEVELOPMENT.md](https://github.com/Skybrique/seqvex/blob/61bca3156997b90671599fbeb48121c8284be899/FEATURE_DEVELOPMENT.md), review dimensions, validation matrix and issue templates.
-- [FAILURE_AND_RECOVERY.md](https://github.com/Skybrique/seqvex/blob/61bca3156997b90671599fbeb48121c8284be899/docs/FAILURE_AND_RECOVERY.md).
-- [RANDOMNESS.md](https://github.com/Skybrique/seqvex/blob/61bca3156997b90671599fbeb48121c8284be899/docs/RANDOMNESS.md).
-- [ALGORITHM_CORRECTNESS_AUDIT.md](https://github.com/Skybrique/seqvex/blob/61bca3156997b90671599fbeb48121c8284be899/docs/ALGORITHM_CORRECTNESS_AUDIT.md).
-- [Companion design draft](STREAMING_ML_DESIGN.md), Sections 10, 13, 16 and 17.
+Use [feature review](../FEATURE_DEVELOPMENT.md) for sequencing, [audit](AUDIT.md) for independent assessment, [benchmarking](BENCHMARK.md) for measurements and [optimization](OPTIMIZATION.md) for change decisions. Escalate conflicts before applying a new interpretation. Methodology changes cannot silently change an approved objective or settle deferred architecture.
 
 Technical definitions: [Rust Sync](https://doc.rust-lang.org/std/marker/trait.Sync.html), [Rust concurrency and async](https://doc.rust-lang.org/book/ch17-06-futures-tasks-threads.html), [LLVM vectorizers](https://llvm.org/docs/Vectorizers.html).
-
-**Review boundary:** this draft was reviewed for consistency with the inspected standing documents. No implementation tests, benchmarks or new independent algorithm audit were executed for it.

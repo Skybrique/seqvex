@@ -4,6 +4,42 @@
 separate homogeneous OLS bag. Both use the same bagger-local sequential fit
 orchestration and checked mean.
 
+For M fitted members the prediction is the arithmetic mean, ŷ(x) = (1/M) Σₘ fₘ(x). See **Mean** for the checked evaluation. Choose one learner per bag. The [Decision Tree](../../trees/decision_tree/README.md) fits splits and leaf values. [OLS](../../linear/ols/README.md) fits coefficients by column-pivoted QR. Sampling determines each member’s training rows. The bag averages predictions, not coefficients.
+
+The [mandatory training-to-inference contract](../../../../docs/DEVELOPMENT.md#model-training-and-valid-inference--mandatory) applies to regression bagging. Each member must learn from its selected training observations. Serving uses the fitted ensemble and its applicable checked conversion.
+
+## Public API and configuration
+
+```rust
+use seqvex::models::ensemble::bagging::{
+    BaggingLimits, BaggingSpec,
+    DecisionTreeBag, DecisionTreeBag64, DecisionTreeBagError,
+    OlsBag, OlsBag64, OlsBagError,
+};
+use seqvex::preprocessing::sampling::{SampleMethod, SampleUnit, SamplingMode};
+```
+
+Construct `BaggingSpec::new(members, mode, sample_size, base_seed, fold_id)`.
+The specification controls ensemble size, sampling method and sample size,
+and supplies the seed and fold identity used for member sampling. Use
+`with_limits` for `BaggingLimits` and `with_support_cutoff` for an optional
+declared support cutoff.
+
+| Profile | Decision Tree | OLS |
+|---|---|---|
+| A | `DecisionTreeBag64::fit` | `OlsBag64::fit` |
+| B | `DecisionTreeBag::fit_from_f64` | `OlsBag::fit_from_f64` |
+| C | `DecisionTreeBag::fit_f32` | `OlsBag::fit_f32` |
+
+Each fit receives feature rows, targets, sampling units, the bagging
+specification and the applicable learner configuration. Decision Tree uses
+`TreeFitConfig`. OLS uses `FitConfig64` for A/B and `FitConfig32` for C.
+Profile B also requires an explicit learner-specific underflow policy.
+
+Use `predict` for one observation or `predict_batch` for ordered observations
+with an explicit prediction limit. Inspect `DecisionTreeBagError` or
+`OlsBagError` for the applicable fitting, conversion and prediction failures.
+
 ## Profiles
 
 | Profile | Fit | Serving |
@@ -45,11 +81,28 @@ aggregate `members × per-member` `usize` overflow) is `ExpandedRowsOverflow`.
 The member ceiling is `u32::MAX`; `fold_id` and `member` remain `u32`-width, and
 their width failures precede the sampler.
 
-The caller owns eligibility, cutoff, outcome provenance, preprocessing, and
-held-out membership. `support_cutoff: Option<i64>` validates declared support
-ends when supplied; an end equal to the cutoff passes. A source range whose end
+Supply equally sized feature-row and target slices. Target `i` belongs to
+feature row `i`. Use finite training values, a consistent feature dimension
+and the same feature order and compatible preprocessing at fitting and
+serving. All fitted members must agree on the serving feature dimension.
+
+Construct sampling units from eligible training observations only. For
+temporal data, respect feature and target availability at the fitting cutoff,
+fit preprocessing on eligible training data and exclude held-out rows from
+training units. Each member inherits its learner's assumptions. Bagging adds
+no universal IID requirement and does not establish statistical validity or
+prevent leakage.
+
+The caller owns eligibility, cutoff, outcome provenance and held-out
+membership. `support_cutoff: Option<i64>` validates declared support ends
+when supplied. An end equal to the cutoff passes. A source range whose end
 exceeds the input reports the first invalid row, `max(start, len)`, in
 `SourceRowOutOfRange`.
+
+Sequential bootstrap requires units from one sequence. See the shared
+[sampling rules](../../../preprocessing/sampling/README.md) and
+[randomness contract](../../../../docs/RANDOMNESS.md) for sampling semantics,
+draw ownership and replay boundaries.
 
 ## Publication and prediction
 
@@ -63,6 +116,13 @@ On failure, the first failing row stops evaluation, no predictions are
 published, and the typed error carries the zero-based row index, member index
 where applicable, and `evaluated_rows`. A combined-mean failure reports the
 aggregation stage and no member index.
+
+Both bag families are immutable in-memory serving models after fitting.
+They support batch fitting and explicit refitting, scalar prediction and
+ordered batch prediction. No streaming `StateModel` adapter, incremental
+update, warm start, partial resume, checkpoint or durable restore format is
+provided. Incorporating newly eligible training data requires a fresh fit
+over the caller's chosen training set.
 
 ## Mean
 
@@ -90,6 +150,16 @@ are passed to the fitter intact.
 
 ## Example
 
+The [runnable example](../../../../examples/bagging_regression.rs) generates
+24 rows with features `[index, index % 5]`. The target is `1.0` for rows
+0–11 and `3.0` for rows 12–23. Four Decision Tree members sample with
+replacement from training units 0–17. Rows 18–23 are held out.
+
+`test_mae` is the mean absolute error over those six held-out rows.
+`retained_bytes` reports the validated logical serving payload for this
+build. The example checks a small constructed case and does not establish
+generalization or a platform-independent memory guarantee.
+
 `cargo run --locked --example bagging_regression` fits a Profile B candidate on
 an ordered training split with explicit `TreeUnderflowPolicy::Reject`, publishes
 it only after checked conversion, and predicts the fixed holdout:
@@ -98,10 +168,9 @@ it only after checked conversion, and predicts the fixed holdout:
 members=4 retained_bytes=416 holdout_rows=6 test_mae=0.000000
 ```
 
-## Current checkpoint
+## Validation and records
 
-The pre-#103 slice delivers S0–S5 and the independent S7/S8/S9a work. Tree Profile C
-sequential bootstrap uses the landed strict-`f32` sampler. Accepted evidence:
+[#106](https://github.com/Skybrique/seqvex/issues/106) identifies the approved design and plan as retained in review records. The following links describe the assessed scope.
 
 - [E0-17 Tree C integer-mode sampling coverage](https://github.com/Skybrique/seqvex/issues/106#issuecomment-7221194449).
 - [E0-27 S9b release evidence](https://github.com/Skybrique/seqvex/issues/106#s9b-release-evidence-e0-27),

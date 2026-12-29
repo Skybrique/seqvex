@@ -2,14 +2,14 @@
 
 > **Initialization is not fitting:** this guide covers starting values, selection draws, and fixtures. It does not supply learned parameters or a validated user model. Every ML model still requires actual data ingestion, training/learning and validated inference under the [mandatory training-to-inference contract](DEVELOPMENT.md#model-training-and-valid-inference--mandatory). Entropy failure must remain explicit; no fallback is inferred.
 
-> **Status:** Project-wide guide to randomness in the Rust library. The shared foundation supplies draws; consumers own initialization, selection, ordering, and replay policy. Sampling delivery status is recorded in §8.
+> **Scope** — The numerical foundation provides draws. Consumers define initialization, selection, ordering and replay. See §8 for workflow owners.
 
 ## 1. Vocabulary and boundary
 
 | Term | Meaning |
 |---|---|
 | Draw | One value or state advancement produced by a generator. |
-| Generator | Caller-owned state that produces draws. |
+| Generator | Mutable state that produces draws, either supplied by the caller or created locally for an operation under its approved randomness contract. |
 | Policy | What a consumer does with draws: initialization, selection, ordering, replay. |
 | Fixture | A fixed, non-entropy value source used by a test or benchmark. |
 
@@ -36,7 +36,7 @@ A deterministic fixture is a fixed algorithm or table that produces values witho
 
 `RandomGenerator::from_seed(seed: u64)` accepts a caller-provided `u64` seed for replay. It is infallible and reproducible for a fixed dependency version. On this path the seed is a reproducibility control, not a secret; the facility makes no cryptographic-security claim for caller-chosen seeds.
 
-The generator is caller-owned and advanced explicitly through `&mut self`. It is never global, thread-local, or model-owned.
+A caller-supplied generator is caller-owned and advanced explicitly through `&mut self`. An approved operation may instead construct a call-local generator from an explicit caller-provided seed. The generator remains local to that operation. Neither pattern authorizes global, thread-local or persistent model-owned generator state.
 
 Implemented draws:
 
@@ -98,7 +98,7 @@ It does **not** establish that the generator has a particular period, that its o
 | Statistical quality | Distributional suitability | Dependency documentation plus scoped consumer-scale sanity checks; not proven by KATs or fixtures |
 | Reproducibility | Same state and call order produce the same result | Seeded replay tests and KATs |
 
-A different seed is expected to produce a different stream (`same_seed_repeats_and_distinct_seeds_differ`). An entropy-seeded generator is expected to differ between runs; that is the point of entropy, not a defect.
+Verify the documented replay sequence for a fixed seed and input. Distinct seeds and entropy-backed runs can produce coincident outputs. A difference between two examples alone cannot establish generator quality.
 
 ## 4. Who owns each decision
 
@@ -106,7 +106,7 @@ A different seed is expected to produce a different stream (`same_seed_repeats_a
 |---|---|---|
 | Generator algorithm and uniform-draw semantics | Foundation | `src/foundation/numerical/random.rs`; `rand` confined there |
 | Seed source: fixed seed or OS entropy | Consumer | The foundation offers both constructors; it never decides for the caller |
-| Generator lifetime and advancement | Consumer | Caller-owned `&mut RandomGenerator`; no global, thread-local, or model-owned generator |
+| Generator lifetime and advancement | Consumer | Document whether the caller lends a generator or the operation creates a local stream from an explicit seed. Specify advancement and retry. |
 | Draw order and mapping draws to a domain | Consumer | Stated in the consumer's contract; tests freeze it per consumer |
 | Data eligibility, cutoffs, holdout membership | Splitter / caller | The sampler never receives a fold or a test range |
 | Sampling method, multiplicity, presentation order, shuffle | Consumer (`preprocessing::sampling`) | `SamplingSpec` and `sample_training` |
@@ -119,9 +119,9 @@ A different seed is expected to produce a different stream (`same_seed_repeats_a
 
 ### 4.2 Decisions still needing approval
 
-These are not implemented; do not infer them from the existence of a seed or a generator:
+These boundaries apply to the shared sampler. A consumer-specific rule applies only to that reviewed workflow.
 
-- **Per-member or per-fold seed derivation.** The sampler takes one explicit seed. A caller policy such as `mix(evaluation_seed, fold_id, member_id)` is a recommendation, not an implemented mixer. Derivation policy and mixer identity require approval.
+- **Seed derivation.** The sampler accepts one explicit seed. [Regression bagging](../src/models/ensemble/bagging/README.md#p9-seeds) defines its own member mapping. A shared mixer or another consumer’s seed derivation policy and mapping require separate technical design, review and maintainer approval before implementation.
 - **Parallel draws.** There is no partitioning contract for drawing concurrently or for assigning independent streams to threads. Do not share one `RandomGenerator` across threads without a designed ownership and ordering rule.
 - **Checkpoint and replay across calls.** `RandomGenerator` exposes no state serialization or restore API, and the sampler is per-call. Checkpoint/restore and long-lived sampling state are deferred.
 - **Entropy policy for training workflows.** Whether a workflow seeds from entropy, a recorded seed, or a fixture is a consumer decision that must be documented by that consumer.
@@ -140,22 +140,13 @@ Seqvex data is temporal, sequential, and non-IID. Randomness may not silently de
 
 ### 5.2 Sampling API and defaults
 
-Resampling is opt-in. A caller enables it by selecting a non-`Disabled` `SamplingMode`; `SamplingSpec::disabled()` builds the identity configuration. The following API is on open PR #104 and is not yet on `main` (§8).
-
-- `SampleUnit { rows: Vec<Range<usize>>, outcomes: Vec<OutcomeInterval>, sequence: u32 }`
-- `OutcomeInterval { start: i64, end: i64 }` (half-open)
-- `SamplingMode::{Disabled, Default, Method(SampleMethod)}`
-- `SampleMethod::{SequentialBootstrap, WithoutReplacement, WithReplacement}`
-- `SamplingSpec::new(mode, sample_size, seed)`, `SamplingSpec::disabled()`, `SamplingSpec::with_shuffle(bool)`
-- `sample_training(&[SampleUnit], SamplingSpec) -> Result<TrainingSample, SamplingError>`
-- `TrainingSample::{row_indices, unit_counts, len, is_empty}`
+Resampling is opt-in. `SamplingSpec::disabled()` selects identity. See the [sampling contract](../src/preprocessing/sampling/README.md) for eligible units, outcome intervals, methods, order, precision and limits.
 
 A public constructor example:
 
 ```rust
 use seqvex::preprocessing::sampling::{SampleMethod, SamplingMode, SamplingSpec};
 
-// This API is on open PR #104 and is not yet on `main`.
 // Explicit standard sampling with replacement; `shuffle` starts disabled.
 let replayable = SamplingSpec::new(
     SamplingMode::Method(SampleMethod::WithReplacement),
@@ -248,13 +239,13 @@ Verification evidence is bound to the revision that produced it. Passing seeds, 
 
 ## 8. Where this guide applies
 
-| Workload | Randomness choice | Seed owner | Replay identity | Status |
-|---|---|---|---|---|
-| Parameter initialization (GRU) | `from_seed` or `from_entropy`; `draw_f32` | Caller | Seed + dimensions + call order | On `main`; covered by GRU and RNG tests |
-| Training-fold sampling | `from_seed`; `draw_u64_below` | Caller via the seed passed to `SamplingSpec::new(...)` | Units + spec + seed | On open PR #104; **not on `main`** |
-| Test and benchmark fixtures | Deterministic fixture or fixed seed | Fixture owner | Fixture identity and version | On `main`; bounded by verified toolchains and targets |
-
-Delivery status: the GRU initializer and deterministic fixture paths are on `main`. The sampler, `draw_u64_below`, and the sampling API example are on open PR #104 and are not yet on `main`; descriptions of that API are contingent on the PR merging.
+| Workflow | Replay inputs to identify | Owner |
+|---|---|---|
+| Parameter initialization | Seed source, dimensions and draw sequence | [GRU](../src/models/recurrent/README.md) |
+| Training-fold sampling | Eligible units, order, method, precision and seed | [Sampling](../src/preprocessing/sampling/README.md) |
+| Bagged regression | Fold and member identity, base seed, learner and sampling contract | [Bagging](../src/models/ensemble/bagging/README.md) |
+| Random split selection | Eligible data, feature order, tree and node identity, seed and profile | [Extra Trees](../src/models/trees/extra_trees/README.md) |
+| Fixtures | Fixed generator or table, version, inputs and target | Owning test or benchmark |
 
 ## 9. Randomness policy rules
 
@@ -268,22 +259,10 @@ These rules apply to new and changed workflows.
 6. **P6 — Keep temporal policy with its owner.** The splitter owns eligibility, cutoffs, and holdout; the sampler owns unit selection and presentation; neither silently absorbs the other's policy.
 7. **P7 — KATs guard drift, not quality.** Known-answer tests prove stream and order conformance; they do not prove period, statistical suitability, or secrecy.
 8. **P8 — Shuffle is opt-in and subordinate to the learning contract.** Enabling shuffle is a consumer decision that must be compatible with the learner's ordering requirements.
-9. **P9 — Deferred randomness decisions require approval.** Per-member seed derivation, parallel draw partitioning, checkpoint/restore, block bootstrap, stratification, and evaluator-side resampling are not authorized by this guide.
+9. **P9 — Deferred randomness decisions require approval.** Preserve approved consumer-specific mappings within their established scope. New shared seed derivation, parallel draw partitioning, checkpointing, block bootstrap, stratification and evaluator-side resampling require applicable technical design, review and maintainer approval before implementation. This guide grants no implementation authorization for those decisions.
 
-## 10. Related documents and separate reconciliation
+## 10. Related documents
 
-- [DEVELOPMENT.md](DEVELOPMENT.md) — ownership, naming and errors, testing, and the mandatory training and failure contracts.
-- [CORRECTNESS.md](CORRECTNESS.md) — evidence boundaries and the sampling/randomness validation questions.
-- [STREAMING_ML_DESIGN.md](STREAMING_ML_DESIGN.md) — streaming and ensemble context.
-- `src/preprocessing/sampling/README.md` — the sampling contract.
-- `src/foundation/numerical/random.rs` — the shared draw foundation.
-
-The following wording conflicts with this guide and is on the separate reconciliation list; this edit does not change it:
-
-- `docs/CORRECTNESS.md:155` states that RANDOMNESS.md covers parameter-value generation only and excludes sampling, resampling, shuffling, and data reordering.
-- `docs/STREAMING_ML_DESIGN.md:55` describes RANDOMNESS.md as authoritative only within a narrower declared scope.
-- `docs/STREAMING_ML_DESIGN.md:163` says the facility generates parameter values only and excludes sampling, resampling, and ordering.
-- `docs/STREAMING_ML_DESIGN.md:1021` records the parameter-generation scope and a separate ensemble-sampling decision.
-- `src/foundation/numerical/random.rs:1–6` describes the module as parameter-value draws only.
-- `src/foundation/numerical/mod.rs:7` describes `random` as parameter-value draws only.
-- `src/models/recurrent/README.md:528` says the generator performs parameter-value draws only.
+- [Development](DEVELOPMENT.md) governs engineering requirements and escalation.
+- [Correctness](CORRECTNESS.md) describes independent checks.
+- [The draw foundation](../src/foundation/numerical/random.rs) defines primitive operations. See §8 for consumer behavior.

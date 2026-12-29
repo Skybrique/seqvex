@@ -1,8 +1,10 @@
+> **Historical reference only.** Instructions, status, paths, decisions and measurements below apply to the recorded scope. Do not use this file to authorize current work or infer present capabilities. For current guidance see [Model catalogue](../../src/models/README.md) and the relevant issue and PR.
+
 # Seqvex ML Vertical Slices
 
 ## Model completion boundary
 
-This matrix records implemented components and historical execution evidence, not blanket acceptance of complete ML models. Every model must satisfy the [mandatory training-to-inference contract](DEVELOPMENT.md#model-training-and-valid-inference--mandatory): actual data ingestion, training/learning, validation and predictions from the learned result. Fit-readiness, errors, numerical accuracy and task-quality evidence require Architect design and Planner plan. A prediction primitive or fixed-parameter recurrence is not a complete model; historical timing/oracle checks do not establish training.
+This matrix records implemented components and historical execution evidence, not blanket acceptance of complete ML models. Every model must satisfy the [mandatory training-to-inference contract](../DEVELOPMENT.md#model-training-and-valid-inference--mandatory): actual data ingestion, training/learning, validation and predictions from the learned result. Fit-readiness, errors, numerical accuracy and task-quality evidence require Architect design and Planner plan. A prediction primitive or fixed-parameter recurrence is not a complete model; historical timing/oracle checks do not establish training.
 
 KNN reference-data ingestion and RLS supervised updates are model-specific learning mechanisms that must be assessed against the actual code and end-to-end requirements; a named fit method or a parameter optimizer is not itself the completion criterion. Do not infer acceptance from construction or an initialized state. Any unresolved failure behavior must be raised with the maintainer.
 
@@ -165,7 +167,7 @@ storage/tensor abstraction to serve one slice.
 
 **Current OLS baseline:** fitting, artifact v1, checked serving, refit handover,
 temporal-selection tests and corrected fitting/resource evidence are implemented
-and reviewed; see the [canonical OLS README](../src/models/linear/ols/README.md).
+and reviewed; see the [canonical OLS README](../../src/models/linear/ols/README.md).
 Preparation/partition helpers, ordering/shuffle facilities and formal numerical
 certification are explicitly deferred. OLS performs no implicit shuffle, and
 ordered workflows retain their shuffle prohibition. These checkpoints establish
@@ -570,7 +572,7 @@ replacement invocation; no individual-operation tails, cold-start,
 repeat-variance, cross-machine or instrumentation-bias magnitude. No
 optimization, forecasting-quality or production-readiness claim.
 
-See the [SGD README](../src/models/linear/sgd/README.md) for full min/max/IQR,
+See the [SGD README](https://github.com/Skybrique/seqvex/blob/e0cecd39e29800f4548a96fc87579eaaedf5b60b/src/models/linear/sgd/README.md#L605-L730) for full min/max/IQR,
 throughput, storage/peak details, controls, historical note and provenance.
 Evidence: [correction implementation/check handoff](https://github.com/Skybrique/seqvex/issues/55#issuecomment-6272984646),
 [corrected source review](https://github.com/Skybrique/seqvex/issues/55#issuecomment-6273061283),
@@ -696,7 +698,7 @@ initial state (1 allocation); `gru-executor-init` includes the State and the
 private workspace (4 allocations). All are setup, not per-observation.
 
 **Consolidated trade-offs** (see the ownership hypothesis above and
-[`src/models/recurrent/README.md`](../src/models/recurrent/README.md) §9.2-§9.3).
+[`src/models/recurrent/README.md`](../../src/models/recurrent/README.md) §9.2-§9.3).
 The immutable `&Gru` is shared by independent execution contexts; each execution
 owns one authoritative State; the GRU workspace is private to the `GruExecutor`
 and lives for that execution. The workspace payload is a **calculated** `3 × H`

@@ -246,18 +246,11 @@ It must not silently violate:
 
 The buffering policy, batch size, scheduler, and automatic batching heuristics remain undecided.
 
-The foundation `process_batch` in `src/foundation/state` remains an **unbounded,
-stop-on-first-failure ordered fold** — not a bounded micro-batch executor. The
-vertical slices also provide algorithm-local bounded batching: LR, Decision Tree,
-and KNN evaluate independent predictions over a bounded group (classification
-and training were excluded from those historical execution-only experiments;
-this is not a completion exception), while GRU and RLS expose bounded ordered reference
-APIs (`process_batch_reference`) that preserve sequential state-transition
-semantics over borrowed observations. Grouping dependent updates does not
-authorize independent or parallel updates. There is still no generic micro-batch
-executor/runtime, buffering policy, scheduler, or automatic execution selection,
-and none is added until the vertical slices demonstrate a recurring need
-(`docs/ML_VERTICAL_SLICES.md`).
+The foundation [ordered fold](src/foundation/state/README.md) processes observations in order and stops at the first failure. `process_batch` imposes no micro-batch bound. Each algorithm defines group limits and whether processing stops or continues from valid committed state.
+
+Equivalent grouping preserves outputs, input association, committed progress and resulting state relative to the declared reference sequence. Reordering requires demonstrated independence and unchanged observable results. A different learning rule requires explicit design, validation and approval. Grouping alone permits no parallel execution of dependent updates.
+
+A shared bounded executor, automatic batching and scheduling remain open architecture decisions. Establish a recurring need before introducing them.
 
 ### 6.4 Larger batch operations
 
@@ -801,65 +794,15 @@ Do not abstract for hypothetical reuse or optimize for theoretical elegance at t
 
 ## 26. Documentation discipline
 
-Documentation should record:
-
-- what was decided;
-- why it was decided;
-- supporting evidence;
-- uncertainty;
-- material rejected alternatives;
-- what would cause a decision to be revisited.
-
-Use labels where appropriate:
-
-- **Current**
-- **Tentative**
-- **Deferred**
-- **Experimental**
-- **Measured**
-- **Not yet demonstrated**
+Record the affected responsibility, invariants and reversal cost with the decision evidence required by [Development §27](docs/DEVELOPMENT.md#27-documentation-discipline). Link the reviewed decision from the component.
 
 ## 27. Integration discipline
 
-Before integrating a meaningful change:
+Check delivered ownership, interfaces, numerical and execution boundaries against reviewed architecture. Escalate drift before acceptance. Follow [the lifecycle](FEATURE_DEVELOPMENT.md) and [integration rules](docs/DEVELOPMENT.md#28-integration-discipline).
 
-```text
-Understand
-   ↓
-Implement
-   ↓
-Format
-   ↓
-Test
-   ↓
-Clippy
-   ↓
-Benchmark/profile if relevant
-   ↓
-Review architecture impact
-   ↓
-Update documentation
-   ↓
-Integrate
-```
+## 28. Foundation dependencies
 
-A change is not complete merely because it compiles.
-
-## 28. Current development priority
-
-Build Seqvex from its foundations outward:
-
-1. Observation
-2. Ordering / sequence
-3. Streaming semantics
-4. State
-5. State transition
-6. Failure atomicity
-7. Minimal numerical primitives
-8. Single-observation semantics
-9. Bounded micro-batch semantics where demonstrated useful
-
-Do not begin by implementing the full ML/RL framework.
+Establish observation identity, ordering, state transitions and failure boundaries before relying on them in learning or execution. Choose numerical primitives and grouping strategies for demonstrated consumers.
 
 ## 29. Success criteria
 
@@ -896,7 +839,7 @@ It is not measured by number of crates, algorithms, abstractions, generated code
 | `ARCHITECTURE.md` | Architectural reasoning, system structure, and design decisions |
 | `docs/DEVELOPMENT.md` | Development rules for humans and AI |
 | `FEATURE_DEVELOPMENT.md` | Operational feature-development runbook (lifecycle, decomposition, traceability, templates) |
-| `docs/ROADMAP.md` | Current development direction and phase planning |
+| [Model catalogue](src/models/README.md) | Public paths and supported workflows |
 | `docs/FAILURE_AND_RECOVERY.md` | Failure paths, state integrity, and recovery principles |
 | `CONTRIBUTING.md` | Contributor participation, classification taxonomy, and contribution process |
 

@@ -15,14 +15,16 @@ It is deliberately operational. Architecture, engineering rules, and contributio
 
 ## 1. Required reading
 
-Read the authoritative source for the question you have; do not rely on this runbook as a substitute.
+Read the authoritative source for the question you have; do not rely on this runbook as a substitute. Consult applicable family planning records for direction and the owning issue for current scope. Archived material under `docs/outdated/` is relevant only to an explicit historical or compatibility question.
 
 | Question | Authoritative document |
 |---|---|
 | What is Seqvex's architecture, scope, and execution model? | [`ARCHITECTURE.md`](ARCHITECTURE.md) |
 | What are the engineering rules and gates? | [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md) |
 | How are issues classified (type, area, nature, milestone, status)? | [`CONTRIBUTING.md`](CONTRIBUTING.md) |
-| What algorithms exist and what evidence do they have? | [`docs/ML_VERTICAL_SLICES.md`](docs/ML_VERTICAL_SLICES.md) |
+| Which tasks are available? | [Model catalogue](src/models/README.md) and the relevant model README |
+| What was reviewed, executed or accepted? | Owning issue, linked design and plan revisions, reviews, PR and revision-specific evidence |
+| Which specialist guidance applies? | [Development §32](docs/DEVELOPMENT.md#32-relationship-to-other-documentation) |
 | What are the state/failure rules? | [`docs/FAILURE_AND_RECOVERY.md`](docs/FAILURE_AND_RECOVERY.md) |
 | What does the execution layer guarantee? | [`src/execution/README.md`](src/execution/README.md) |
 | What numerical contracts exist? | [`src/foundation/numerical/README.md`](src/foundation/numerical/README.md) |
@@ -476,11 +478,7 @@ Existing harness: [`benches/common/mod.rs`](benches/common/mod.rs). Decision num
 
 ### Training-to-inference and failure gate
 
-Apply the mandatory model-training and calculation-failure rules in [the development contract](docs/DEVELOPMENT.md#model-training-and-valid-inference--mandatory). Every model delivery and user demonstration must ingest data, execute its declared training/learning procedure, validate the learned result and perform inference from that result. Prediction-only slices, preset-parameter demonstrations and authored outputs do not satisfy completion.
-
-If any error/failure case or policy is unresolved, report it to the maintainer before affected work proceeds; do not assume a default, continuation or recovery action.
-
-The Architect defines the learning, numerical/error and recovery contracts; the Planner includes the end-to-end data/training/inference evidence and user examples. The Coder implements only the accepted design and plan. Independent review verifies that training actually occurs, outputs use learned parameters and failures are reported without fabricated/default predictions. Existing incomplete components remain incomplete until the requirements are met.
+Apply the [training contract](docs/DEVELOPMENT.md#model-training-and-valid-inference--mandatory) and [failure rule](docs/DEVELOPMENT.md#calculation-failures-and-error-handling--mandatory). Escalate unresolved policy before affected work. The Architect specifies the contract, the Planner maps it to evidence and the Coder implements the approved scope. Independent review must trace outputs to the learned result and verify that failures cannot appear as successful predictions.
 
 Use the [mandatory model-training contract](docs/DEVELOPMENT.md#model-training-and-valid-inference--mandatory) checklist when preparing or reviewing the separate design and plan:
 
@@ -490,29 +488,17 @@ Use the [mandatory model-training contract](docs/DEVELOPMENT.md#model-training-a
 - [ ] Keep callable fit/refit separate from automatic scheduling; retain the four deferrals and optional serving-version boundary.
 - [ ] Reconcile required tests with specified expected outcomes and actual revision-linked results; leave readiness blocked for missing, failed, deferred, not-run or unverified required checks.
 
-Documentation is part of the feature, not an afterthought. Each model `README.md` should eventually answer:
+### Model README handover
 
-1. What the algorithm is.
-2. What problem it solves.
-3. Mathematical formulation.
-4. Assumptions.
-5. Supported data regimes.
-6. Learning semantics.
-7. Execution semantics.
-8. State semantics (if applicable).
-9. Streaming behavior.
-10. Micro-batch behavior.
-11. Validation methodology.
-12. Performance characteristics.
-13. Memory/allocation characteristics where relevant.
-14. API usage.
-15. Practical examples.
-16. Limitations.
-17. Edge cases.
+Apply [Development §27](docs/DEVELOPMENT.md#27-documentation-discipline) to every affected model. Organize the explanation around the reader’s task. Combine sections where useful.
 
-Public APIs must be documented with rustdoc (meaning, arguments, errors, execution semantics, and a realistic example where practical). Do not duplicate authoritative project documentation; link to it. Documentation must be sufficient for a competent user without prior Seqvex knowledge.
+1. **Choose the model.** Explain its purpose, supported tasks, assumptions, data regimes, exclusions and readiness. Identify any incomplete component.
+2. **Understand the calculation.** Define inputs, symbols, shapes, objective, normalization and output units. Give the actual solver, update or selection method, material defaults, precision, stopping, tie and numerical rules. Explain how the learned result produces a prediction. Identify variants and when they differ.
+3. **Run the workflow.** Supply real imports, a runnable command or example, data source and schema, preparation, eligibility, fit or update, validation, inference and interpreted expected results. Explain timing, label maturity and leakage where relevant. Label illustrative inputs and external parameters. Show only supported APIs.
+4. **Operate and recover.** Cover caller and model state, order, streaming and grouped behavior, capacity, performance and memory implications, randomness, conversion, publication, persistence, failure, committed progress and safe next actions where applicable. Give an actionable example of a likely failure for a fallible workflow.
+5. **Check the claim.** Identify validation methods, evidence limits, edge cases and unsupported behavior. Link owners and verified design and plan references. Apply [Development §27](docs/DEVELOPMENT.md#27-documentation-discipline) when either record is unavailable.
 
-Documentation is part of feature completion: a feature that is technically correct but unusable or unexplained is **not** fully complete. A user unfamiliar with Seqvex internals should be able to understand what the algorithm does; its mathematical basis; its assumptions; supported execution semantics; input/output expectations; state semantics; examples; API usage; limitations; validation status; and relevant performance characteristics — with an API-oriented explanation where appropriate. Do not invent API behavior that does not exist.
+Document every public API in rustdoc, including its meaning, arguments, errors and execution semantics. Include realistic examples where practical. Link shared rules. During review, follow the documented path from a clean user perspective, execute applicable examples against the candidate, verify outputs and error guidance, and record results with the owner. Missing required functionality or user guidance blocks completion.
 
 ---
 
@@ -547,7 +533,7 @@ Findings are recorded in the owning issue/PR; the Reviewer does not silently imp
 | Clippy | `cargo clippy --all-targets --all-features -- -D warnings` |
 | Benchmarks (if affected) | `cargo bench --no-run` at minimum; release run for decision numbers |
 | Mathematical | independent oracle / hand-derived / invariant tests |
-| Documentation | rustdoc + README updated; links resolve |
+| Documentation | Verify affected README, catalogue, rustdoc, examples and links under §14. Reconcile evidence with the owner. |
 | Git scope | only issue-owned files changed; `git diff --check` clean |
 | Commit prefix (partitioned commits) | For future approved partitions, each exact staged/committed prefix passes its applicable build/test checks in isolation; a later repair does not retroactively validate an earlier failed prefix (`docs/DEVELOPMENT.md` §24.7) |
 | Refactor preservation | Declared contracts preserved and approved structural changes accounted for; mappings, intended selection checks, unresolved external compatibility limits and comparator limits recorded (`docs/DEVELOPMENT.md` §28.1) |
@@ -569,7 +555,7 @@ EXPERIMENTAL
 REQUIRES EVIDENCE
 ```
 
-Examples of intentionally deferred work: exact `StateModel` trait design; automatic batching policy; workspace pooling; generalized drift detection; advanced RNG architecture; device/GPU abstractions; temporal-validation/sampling utilities; Graphify integration. Record deferred items in the repository (issue/decision record/README), not only in chat.
+Record deferrals with scope, rationale, owner and condition for reconsideration in the issue or decision record. Check current exports and consumers first. A delivered variant may coexist with a deferred extension. Describe user-visible exclusions in the model README.
 
 ---
 

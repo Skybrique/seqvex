@@ -19,11 +19,23 @@ execution is the smallest execution unit. See `ARCHITECTURE.md`.
 
 ## Ordering invariant
 
-Observation order is part of the execution semantics. Micro-batching or any
-other aggregation must not reorder observations unless the algorithm is
-demonstrably order-independent, and even then only when the resulting
-computation is unchanged. When an observation carries a `SequenceNumber`, that
-ordering context is authoritative. See `docs/ML_VERTICAL_SLICES.md`.
+Observation order is part of the execution semantics. The generic
+ordered fold processes observations in the order supplied by the
+caller.
+
+A `SequenceNumber` records an observation's position within a
+sequence. When supplied, it defines the intended ordering context.
+The generic fold does not sort observations or automatically
+detect duplicate, missing or decreasing sequence numbers.
+
+Callers must supply observations in the order required by the
+model and enforce any additional ordering or availability
+requirements of their workflow. Sequence metadata alone does
+not establish timestamp validity, target availability or
+protection against temporal leakage.
+
+Grouping or reordering must satisfy the
+[execution semantics](../../../ARCHITECTURE.md#63-optional-bounded-micro-batching).
 
 ## Inside
 

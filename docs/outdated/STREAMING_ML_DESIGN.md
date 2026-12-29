@@ -1,3 +1,5 @@
+> **Historical reference only.** Instructions, status, paths, decisions and measurements below apply to the recorded scope. Do not use this file to authorize current work or infer present capabilities. For current guidance see [Architecture](../../ARCHITECTURE.md), [correctness](../CORRECTNESS.md) and [recovery](../FAILURE_AND_RECOVERY.md).
+
 # Seqvex streaming ML design - discussion draft
 
 > **Status:** DRAFT v4 - for Maintainer review; not an implementation authorization.
@@ -54,7 +56,7 @@ CURRENT: the development contract already establishes CRITICAL ARCHITECTURE REVI
 
 [Randomness and parameter initialization](https://github.com/Skybrique/seqvex/blob/61bca3156997b90671599fbeb48121c8284be899/docs/RANDOMNESS.md) is also authoritative within its declared scope. It is not a general sampling service.
 
-The companion [CORRECTNESS.md](CORRECTNESS.md) is a proposed standing guide for correctness evidence. Its intended repository location is docs/CORRECTNESS.md. It differs from the existing ALGORITHM_CORRECTNESS_AUDIT.md, which records an audit of specific revisions. Adopting the guide does not reopen accepted issues or alter historical audit conclusions.
+The companion [CORRECTNESS.md](../CORRECTNESS.md) is a proposed standing guide for correctness evidence. Its intended repository location is docs/CORRECTNESS.md. It differs from the existing ALGORITHM_CORRECTNESS_AUDIT.md, which records an audit of specific revisions. Adopting the guide does not reopen accepted issues or alter historical audit conclusions.
 
 Section 16 consolidates an optimization-option checklist around these existing rules. It proposes neither a generic audit runtime nor automatic permission to redesign code.
 
@@ -118,7 +120,7 @@ Each delivery must establish:
 - Teaching README, rustdoc and practical examples.
 - Independent review, required checks and separately authorized integration.
 
-Every ML model delivery must support actual data ingestion and its declared training/learning procedure before inference; a prediction-only slice is incomplete and cannot be an accepted user demonstration. This does not require every algorithm to learn online. Historical issue scopes remain historical records; missing training must be reconciled with the owning objective rather than waived. Follow the [mandatory development contract](DEVELOPMENT.md#model-training-and-valid-inference--mandatory).
+Every ML model delivery must support actual data ingestion and its declared training/learning procedure before inference; a prediction-only slice is incomplete and cannot be an accepted user demonstration. This does not require every algorithm to learn online. Historical issue scopes remain historical records; missing training must be reconciled with the owning objective rather than waived. Follow the [mandatory development contract](../DEVELOPMENT.md#model-training-and-valid-inference--mandatory).
 
 ## 5. Proposed algorithm catalogue and task ownership
 
@@ -550,7 +552,7 @@ An examined optimization limitation does not mandate an abstraction or immediate
 
 Existing engineering checks remain required. At the inspected checkpoint, CI defines rust-fmt, rust-test, rust-clippy, rust-msrv and diff-check. A benchmark decision additionally requires actual release execution, not cargo bench --no-run.
 
-The proposed [standing correctness guide](CORRECTNESS.md) expands how to establish mathematical, numerical, temporal, concurrent and failure correctness. It supplies an evidence template rather than a new generic testing runtime. The historical #27 audit remains a distinct checkpoint record.
+The proposed [standing correctness guide](../CORRECTNESS.md) expands how to establish mathematical, numerical, temporal, concurrent and failure correctness. It supplies an evidence template rather than a new generic testing runtime. The historical #27 audit remains a distinct checkpoint record.
 
 ### Evidence layers
 

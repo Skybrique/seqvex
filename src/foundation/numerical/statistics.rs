@@ -1,8 +1,8 @@
-//! Minimal statistical primitives over `f64` slices.
+//! Statistical primitives for `f64` slices and running statistics.
 //!
-//! These are the foundation's established numerical contracts
-//! (`docs/KILO_CONNECTOME_SPRINT_REVISED.md` §9). They operate on borrowed
-//! slices and allocate nothing.
+//! Slice operations borrow their inputs. `online_mean` and `online_variance`
+//! update caller-supplied running statistics from scalar inputs. These
+//! operations allocate no working buffers. See the contracts below.
 //!
 //! # Semantics
 //!
@@ -21,8 +21,8 @@
 //!   panics; a `±Inf` input yields `+Inf`, which satisfies the assertion, so
 //!   `norm` returns `+Inf` without panicking.
 //!
-//! The panic contract is intentional for these `f64` primitives: it is the
-//! existing hand-written behavior and `§9` forbids silently changing semantics.
+//! The panic contract is intentional for these `f64` primitives.
+//! Changes to the documented panic and IEEE-754 semantics must be explicit.
 //! Fallible contracts are introduced separately in the `f32` substrate.
 
 /// Sum of all values; the empty slice sums to `0.0`.

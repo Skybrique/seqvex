@@ -72,11 +72,11 @@ The gate is risk-based coverage, not a claim that every possible input has been 
 |---|---|---|
 | 1. General engineering | Repeated work, copying, unnecessary intermediate data and avoidable data movement | A meaningful objective remains |
 | 2. Rust, crates and compiler | Ownership, appropriate safe facilities, justified dependencies and generated code | Evidence identifies a remaining CPU/memory cost |
-| 3. One-core CPU work | Cache/locality, layout, bandwidth, alignment and SIMD | The remaining work can legally and usefully run across threads |
-| 4. Multiple cores/processors | Partitioning, Rayon where suitable, synchronization and NUMA | The complete workload justifies a different backend |
-| 5. GPU and other accelerators | Data transfers, device execution, memory, synchronization and whole-workflow cost | A measured and reviewed result supports adoption |
+| 3. CPU execution and independent multicore work | Measure one-core cost. Check dependencies, partitioning, synchronization, worker overhead and NUMA where relevant. | An identified cost remains or parallel work is inapplicable |
+| 4. Specialized CPU work | Investigate representation, alignment, cache behavior, bandwidth and explicit SIMD against a verified baseline. | A material workload need and reviewed cost model justify another backend |
+| 5. GPU and other accelerators | Include transfer, synchronization, device execution and whole-workflow costs. | Retain only a reviewed improvement for the declared workload |
 
-Memory layout is software engineering that affects hardware behavior; investigate it early. Compiler auto-vectorization may already occur in stage 2. Explicit SIMD belongs before adding Rayon worker threads.
+Apply §2 and the [optimization gate](DEVELOPMENT.md#333-optimization-gate) before production changes. These stages prioritize investigation. Skip inapplicable mechanisms and record why. Remove avoidable copying early and inspect compiler vectorization before hand-written vector code. Assess independent CPU work before specialized implementations where applicable. Preserve dependent learning order. Sections 6 and 7 describe techniques, not a second ordering rule.
 
 Single-core means controlling the operation to one execution thread/core and checking for hidden dependency threads. A single CPU socket can contain many cores. Multiple sockets and multiple machines are different scopes; distributed processing introduces separate communication and failure concerns.
 

@@ -12,6 +12,7 @@
 mod admission;
 mod artifact;
 mod build;
+mod classifier;
 mod convert;
 mod error;
 mod fit;

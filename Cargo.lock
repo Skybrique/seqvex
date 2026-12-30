@@ -716,6 +716,7 @@ dependencies = [
  "csv",
  "faer",
  "libc",
+ "libm",
  "num-bigint",
  "num-rational",
  "num-traits",

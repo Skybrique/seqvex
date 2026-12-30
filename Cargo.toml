@@ -15,6 +15,7 @@ resolver = "3"
 rand = { version = "0.10", default-features = false, features = ["std", "chacha", "sys_rng"] }
 faer = { version = "=0.24.4", default-features = false, features = ["std", "linalg"] }
 sha2 = "0.10"
+libm = { version = "=0.2.16", default-features = false }
 
 [[bench]]
 name = "numerical"

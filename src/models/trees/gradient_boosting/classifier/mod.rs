@@ -1,9 +1,10 @@
 //! Private binary-classification implementation for gradient boosting.
 //!
-//! CG03 establishes the private module and the frozen classifier error
-//! identities. Later classifier packages add their own modules here; public
-//! re-exports from the parent `gradient_boosting` module are deferred to the
-//! approved public-API package.
+//! The classifier error contract, profile-local numerics, specification,
+//! operational limits and `SXCB` metadata live here. Public metadata is
+//! re-exported from the parent `gradient_boosting` module; model fitters,
+//! serving, conversion and artifact operations are added by later packages.
 
-#[allow(dead_code)]
 pub(crate) mod error;
+mod numerics;
+pub(crate) mod spec;

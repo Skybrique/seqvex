@@ -8,6 +8,10 @@
 //!
 //! The first slice uses native rounded gains only; exact winner selection is
 //! deferred and is not implemented here.
+//!
+//! Binary-classification metadata (specification, limits, error identities and
+//! `SXCB` v1 constants) is exposed; classifier fitting, serving, conversion and
+//! artifact operations are not yet implemented.
 
 mod admission;
 mod artifact;
@@ -30,6 +34,16 @@ mod tests;
 
 pub use artifact::{
     GradientBoostingArtifactLimits, SXGB_ARTIFACT_DOMAIN, SXGB_MAGIC, SXGB_VERSION,
+};
+pub use classifier::error::{
+    GradientBoostingClassifierArtifactError, GradientBoostingClassifierBatchPredictError,
+    GradientBoostingClassifierConversionError, GradientBoostingClassifierError,
+    GradientBoostingClassifierFitError, GradientBoostingClassifierPredictError,
+};
+pub use classifier::spec::{
+    GradientBoostingClassifierArtifactLimits, GradientBoostingClassifierLimits,
+    GradientBoostingClassifierSpec, GradientBoostingClassifierSpec32,
+    GradientBoostingClassifierSpec64, SXCB_ARTIFACT_DOMAIN, SXCB_MAGIC, SXCB_VERSION,
 };
 pub use error::{
     ArtifactField, ConversionField, GradientBoostingArtifactError,

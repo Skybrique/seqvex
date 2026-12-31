@@ -113,7 +113,8 @@ pub enum GradientBoostingClassifierError {
         /// Remaining units.
         remaining: u64,
     },
-    /// A numeric intermediate is not finite.
+    /// A numeric operation overflowed, produced a non-finite
+    /// result, or exceeded its supported numerical range.
     NumericOverflow {
         /// Phase name.
         phase: &'static str,
@@ -216,7 +217,7 @@ pub enum GradientBoostingClassifierError {
         /// Limit.
         limit: usize,
     },
-    /// The decoded model exceeds its retained-byte limit.
+    /// The model exceeds its applicable retained-byte limit.
     RetainedCapExceeded {
         /// Bytes required.
         bytes: usize,
@@ -422,7 +423,7 @@ impl fmt::Display for GradientBoostingClassifierError {
                 "work budget exceeded in {phase}: required {required}, remaining {remaining}"
             ),
             Self::NumericOverflow { phase } => {
-                write!(formatter, "non-finite numeric result in {phase}")
+                write!(formatter, "numeric overflow or range violation in {phase}")
             }
             Self::UnsafeDenominator { phase } => write!(formatter, "unsafe denominator in {phase}"),
             Self::LeafWeightUnderflow { rows } => {
@@ -731,7 +732,7 @@ mod tests {
                 GradientBoostingClassifierError::NumericOverflow {
                     phase: "initial score",
                 },
-                "non-finite numeric result in initial score",
+                "numeric overflow or range violation in initial score",
             ),
             (
                 GradientBoostingClassifierError::UnsafeDenominator {
@@ -1022,7 +1023,7 @@ mod tests {
         );
         assert_eq!(
             overflow.to_string(),
-            "non-finite numeric result in parent gain term"
+            "numeric overflow or range violation in parent gain term"
         );
         assert_eq!(
             unsafe_denominator.to_string(),
@@ -1179,7 +1180,7 @@ mod tests {
         };
         assert_eq!(
             first_round.to_string(),
-            "gradient boosting classification failed at round 1 after 0 completed rounds: non-finite numeric result in derivative"
+            "gradient boosting classification failed at round 1 after 0 completed rounds: numeric overflow or range violation in derivative"
         );
         assert_eq!(
             Error::source(&first_round)

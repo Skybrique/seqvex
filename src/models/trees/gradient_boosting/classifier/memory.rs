@@ -45,8 +45,6 @@ pub(crate) fn map_workspace_error(error: WorkspaceError) -> GradientBoostingClas
 }
 
 /// Live admission pair: two `usize` fields plus a slot (`3u` bytes per row).
-// Future consumer: IP-09 admission preflight; remove when wired.
-#[allow(dead_code)]
 pub(crate) fn admission_bytes(n: usize) -> Option<usize> {
     let per_row = size_of::<usize>().checked_mul(3)?;
     n.checked_mul(per_row)
@@ -55,8 +53,6 @@ pub(crate) fn admission_bytes(n: usize) -> Option<usize> {
 /// Classification fit-row buffers: `n * (4s + 4cs + 3u + 2pair)`.
 ///
 /// Includes gradient/curvature prefix and suffix compensated arrays.
-// Future consumer: IP-09/IP-11 fit-workspace preflight; remove when wired.
-#[allow(dead_code)]
 pub(crate) fn fit_row_bytes_classifier<P: ClassifierMemoryScalar>(n: usize) -> Option<usize> {
     let scalar = size_of::<P>();
     let compensated = size_of::<CompensatedSum<P>>();
@@ -71,8 +67,6 @@ pub(crate) fn fit_row_bytes_classifier<P: ClassifierMemoryScalar>(n: usize) -> O
 }
 
 /// Checked structural workspace bytes for the classifier's concrete node type.
-// Future consumer: IP-09/IP-10/IP-11 workspace accounting; remove when wired.
-#[allow(dead_code)]
 pub(crate) fn workspace_bytes_classifier<P: ClassifierMemoryScalar>(
     max_leaves: usize,
 ) -> Option<usize> {
@@ -83,8 +77,6 @@ pub(crate) fn workspace_bytes_classifier<P: ClassifierMemoryScalar>(
 ///
 /// Admission and fit phases are mutually exclusive, so the peak is
 /// `max(admission_bytes(n), fit_row_bytes_classifier(n) + workspace_bytes(max_leaves))`.
-// Future consumer: IP-09 admission/fit peak preflight; remove when wired.
-#[allow(dead_code)]
 pub(crate) fn fit_workspace_peak_bytes<P: ClassifierMemoryScalar>(
     n: usize,
     max_leaves: usize,

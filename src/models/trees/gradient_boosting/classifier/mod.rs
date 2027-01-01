@@ -5,8 +5,10 @@
 //! re-exported from the parent `gradient_boosting` module; model fitters,
 //! serving, conversion and artifact operations are added by later packages.
 
+mod admission;
 pub(crate) mod error;
 mod memory;
 mod numerics;
 mod scoring;
 pub(crate) mod spec;
+mod work;

@@ -1,6 +1,7 @@
 //! Scheduled work units, deterministic charges, and debit-before-execute.
 
 use super::error::GradientBoostingError;
+use super::shared::ledger::{LedgerCore, LedgerFailure};
 
 /// Native candidate-evaluation charge.
 pub(crate) const CANDIDATE_CHARGE: u64 = 16;
@@ -67,19 +68,25 @@ pub(crate) fn flatten_charge(nodes: usize) -> Option<u64> {
 }
 
 /// Checked scheduled work account.
-#[derive(Debug)]
 pub(crate) struct WorkLedger {
-    charged: u64,
-    budget: u64,
-    row_visits: u64,
+    core: LedgerCore,
+}
+
+impl std::fmt::Debug for WorkLedger {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("WorkLedger")
+            .field("charged", &self.core.charged())
+            .field("budget", &self.core.budget())
+            .field("row_visits", &self.core.row_visits())
+            .finish()
+    }
 }
 
 impl WorkLedger {
     pub(crate) fn new(budget: u64) -> Self {
         Self {
-            charged: 0,
-            budget,
-            row_visits: 0,
+            core: LedgerCore::new(budget),
         }
     }
 
@@ -88,37 +95,35 @@ impl WorkLedger {
         amount: u64,
         phase: &'static str,
     ) -> Result<(), GradientBoostingError> {
-        let charged =
-            self.charged
-                .checked_add(amount)
-                .ok_or(GradientBoostingError::NumericOverflow {
-                    phase: "work debit",
-                })?;
-        if charged > self.budget {
-            return Err(GradientBoostingError::WorkBudgetExceeded {
-                phase,
-                required: amount,
-                remaining: self.budget - self.charged,
-            });
+        match self.core.try_debit(amount) {
+            Ok(_) => Ok(()),
+            Err(LedgerFailure::Overflow) => Err(GradientBoostingError::NumericOverflow {
+                phase: "work debit",
+            }),
+            Err(LedgerFailure::Exceeded { remaining }) => {
+                Err(GradientBoostingError::WorkBudgetExceeded {
+                    phase,
+                    required: amount,
+                    remaining,
+                })
+            }
         }
-        self.charged = charged;
-        Ok(())
     }
 
     pub(crate) fn add_row_visits(&mut self, rows: usize) {
-        self.row_visits = self.row_visits.saturating_add(rows as u64);
+        self.core.add_row_visits(rows);
     }
 
     pub(crate) fn charged(&self) -> u64 {
-        self.charged
+        self.core.charged()
     }
 
     pub(crate) fn budget(&self) -> u64 {
-        self.budget
+        self.core.budget()
     }
 
     pub(crate) fn row_visits(&self) -> u64 {
-        self.row_visits
+        self.core.row_visits()
     }
 }
 

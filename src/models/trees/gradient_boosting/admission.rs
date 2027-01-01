@@ -4,13 +4,10 @@ use super::build::{self, Profile};
 use super::error::GradientBoostingError;
 use super::memory;
 use super::row::FeatureRow;
+use super::shared::admission::{self as shared_admission};
+#[cfg(test)]
+use super::shared::admission::{DuplicateEntry, entry_less};
 use super::spec::{GradientBoostingSpec, MAX_FEATURES};
-
-#[derive(Debug, Clone, Copy)]
-struct DuplicateEntry {
-    row: usize,
-    position: usize,
-}
 
 pub(crate) struct Admitted {
     pub(crate) dimension: usize,
@@ -19,48 +16,21 @@ pub(crate) struct Admitted {
     pub(crate) scheduled_admission_sort: u64,
 }
 
-fn entry_less(left: DuplicateEntry, right: DuplicateEntry) -> bool {
-    (left.row, left.position) < (right.row, right.position)
-}
-
-fn sift_down(entries: &mut [DuplicateEntry], mut root: usize, end: usize, comparisons: &mut u64) {
-    loop {
-        let mut selected = root;
-        let child = 2 * root + 1;
-        if child < end {
-            *comparisons += 1;
-            if entry_less(entries[selected], entries[child]) {
-                selected = child;
-            }
+fn map_unique_failure(failure: shared_admission::UniqueFailure) -> GradientBoostingError {
+    match failure {
+        shared_admission::UniqueFailure::AllocationFailed => {
+            GradientBoostingError::AllocationFailed
         }
-        if child + 1 < end {
-            *comparisons += 1;
-            if entry_less(entries[selected], entries[child + 1]) {
-                selected = child + 1;
-            }
-        }
-        if selected == root {
-            break;
-        }
-        entries.swap(root, selected);
-        root = selected;
+        shared_admission::UniqueFailure::Duplicate {
+            row,
+            first_position,
+            duplicate_position,
+        } => GradientBoostingError::DuplicateEligibleRow {
+            row,
+            first_position,
+            duplicate_position,
+        },
     }
-}
-
-fn heapsort(entries: &mut [DuplicateEntry]) -> u64 {
-    let n = entries.len();
-    let mut comparisons = 0u64;
-    if n < 2 {
-        return comparisons;
-    }
-    for root in (0..n / 2).rev() {
-        sift_down(entries, root, n, &mut comparisons);
-    }
-    for end in (1..n).rev() {
-        entries.swap(0, end);
-        sift_down(entries, 0, end, &mut comparisons);
-    }
-    comparisons
 }
 
 pub(crate) fn admit<P: Profile, R: FeatureRow<P>>(
@@ -102,32 +72,24 @@ pub(crate) fn admit<P: Profile, R: FeatureRow<P>>(
         });
     }
 
-    let mut index_error = None;
-    let mut width_error = None;
-    for (position, &row) in eligible_rows.iter().enumerate() {
-        if row >= features.len() {
-            index_error.get_or_insert(GradientBoostingError::EligibleIndexOutOfRange {
-                position,
-                row,
-                len: features.len(),
-            });
-            continue;
-        }
-        let actual = features[row].width();
-        if actual != dimension {
-            width_error.get_or_insert(GradientBoostingError::RaggedFeatures {
-                position,
-                row,
-                expected: dimension,
-                actual,
-            });
-        }
+    let scan =
+        shared_admission::scan_index_width(eligible_rows, features.len(), dimension, |row| {
+            features[row].width()
+        });
+    if let Some(failure) = scan.index_error {
+        return Err(GradientBoostingError::EligibleIndexOutOfRange {
+            position: failure.position,
+            row: failure.row,
+            len: failure.len,
+        });
     }
-    if let Some(error) = index_error {
-        return Err(error);
-    }
-    if let Some(error) = width_error {
-        return Err(error);
+    if let Some(failure) = scan.width_error {
+        return Err(GradientBoostingError::RaggedFeatures {
+            position: failure.position,
+            row: failure.row,
+            expected: failure.expected,
+            actual: failure.actual,
+        });
     }
 
     let node_workspace = build::workspace_bytes::<P>(spec.max_leaves).ok_or(
@@ -149,35 +111,13 @@ pub(crate) fn admit<P: Profile, R: FeatureRow<P>>(
         });
     }
 
-    let mut entries = Vec::new();
-    entries
-        .try_reserve_exact(rows)
-        .map_err(|_| GradientBoostingError::AllocationFailed)?;
-    for (position, &row) in eligible_rows.iter().enumerate() {
-        entries.push(DuplicateEntry { row, position });
-    }
-    let actual_admission_sort = heapsort(&mut entries);
-    let scheduled_admission_sort =
-        crate::models::trees::gradient_boosting::work::admission_sort_charge(rows);
-
-    let mut slots = Vec::new();
-    slots
-        .try_reserve_exact(rows)
-        .map_err(|_| GradientBoostingError::AllocationFailed)?;
-    let mut previous: Option<DuplicateEntry> = None;
-    for &entry in &entries {
-        if let Some(prior) = previous {
-            if prior.row == entry.row {
-                return Err(GradientBoostingError::DuplicateEligibleRow {
-                    row: prior.row,
-                    first_position: prior.position,
-                    duplicate_position: entry.position,
-                });
-            }
-        }
-        slots.push(entry.row);
-        previous = Some(entry);
-    }
+    let (unique, scheduled_admission_sort) =
+        shared_admission::unique_sorted_rows_with_hook(eligible_rows, || {
+            crate::models::trees::gradient_boosting::work::admission_sort_charge(rows)
+        })
+        .map_err(map_unique_failure)?;
+    let actual_sort = unique.actual_sort;
+    let slots = unique.slots;
 
     let mut envelope_row = None;
     for &row in &slots {
@@ -199,6 +139,14 @@ pub(crate) fn admit<P: Profile, R: FeatureRow<P>>(
     }
 
     spec.validate()?;
+
+    // Preserve regression behavior for every representable comparison count.
+    // An unrepresentable exact count maps through the existing static-work
+    // charge overflow boundary after all admission validation.
+    let actual_admission_sort =
+        u64::try_from(actual_sort).map_err(|_| GradientBoostingError::NumericOverflow {
+            phase: "static work charge",
+        })?;
 
     Ok(Admitted {
         dimension,

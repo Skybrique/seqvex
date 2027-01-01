@@ -1,6 +1,5 @@
 //! Deterministic depth-wise boosted-tree construction.
 
-use std::cmp::Ordering;
 use std::fmt;
 use std::mem::size_of;
 
@@ -12,6 +11,7 @@ use crate::models::trees::support;
 use super::error::GradientBoostingError;
 use super::row::FeatureRow;
 use super::scoring::{CompensatedSum, Scalar, leaf_delta, split_gain};
+use super::shared::sort::{distinct_boundary, stable_sort_gather};
 use super::shared::workspace::{
     self as structural, ArenaNode, LeafRange, Task, TreeWorkspace, WorkspaceError,
 };
@@ -313,7 +313,7 @@ pub(crate) fn build_tree<P: Profile, R: FeatureRow<P>>(
             }
 
             for boundary in 1..count {
-                if gather[boundary - 1].0 >= gather[boundary].0 {
+                if !distinct_boundary(gather[boundary - 1].0, gather[boundary].0) {
                     continue;
                 }
                 if boundary < spec.min_samples_leaf || count - boundary < spec.min_samples_leaf {
@@ -562,68 +562,4 @@ fn finalize_leaf<P: Profile>(
     arena[node] = ArenaNode::Leaf { delta };
     leaves.push(LeafRange { start, end, delta });
     Ok(())
-}
-
-fn stable_sort_gather<T: Scalar>(items: &mut [(T, usize)], scratch: &mut [(T, usize)]) -> u64 {
-    let len = items.len();
-    if len < 2 {
-        return 0;
-    }
-    let mut comparisons = 0u64;
-    let mut width = 1;
-    while width < len {
-        let mut start = 0;
-        while start < len {
-            let middle = (start + width).min(len);
-            let end = (start + 2 * width).min(len);
-            comparisons = comparisons.saturating_add(merge(items, scratch, start, middle, end));
-            start = end;
-        }
-        width *= 2;
-    }
-    comparisons
-}
-
-fn merge<T: Scalar>(
-    items: &mut [(T, usize)],
-    scratch: &mut [(T, usize)],
-    start: usize,
-    middle: usize,
-    end: usize,
-) -> u64 {
-    let mut comparisons = 0u64;
-    let mut left = start;
-    let mut right = middle;
-    let mut out = start;
-    while left < middle && right < end {
-        comparisons += 1;
-        if less(items[left], items[right]) {
-            scratch[out] = items[left];
-            left += 1;
-        } else {
-            scratch[out] = items[right];
-            right += 1;
-        }
-        out += 1;
-    }
-    while left < middle {
-        scratch[out] = items[left];
-        left += 1;
-        out += 1;
-    }
-    while right < end {
-        scratch[out] = items[right];
-        right += 1;
-        out += 1;
-    }
-    items[start..end].copy_from_slice(&scratch[start..end]);
-    comparisons
-}
-
-fn less<T: Scalar>(left: (T, usize), right: (T, usize)) -> bool {
-    match left.0.partial_cmp(&right.0) {
-        Some(Ordering::Less) => true,
-        Some(Ordering::Equal) => left.1 < right.1,
-        _ => false,
-    }
 }

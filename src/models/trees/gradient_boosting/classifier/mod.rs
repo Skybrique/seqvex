@@ -6,6 +6,7 @@
 //! serving, conversion and artifact operations are added by later packages.
 
 mod admission;
+mod build;
 pub(crate) mod error;
 mod memory;
 mod numerics;

@@ -2,4 +2,5 @@
 
 pub(crate) mod admission;
 pub(crate) mod ledger;
+pub(crate) mod sort;
 pub(crate) mod workspace;

@@ -10,28 +10,16 @@ use super::super::work::ceil_log2;
 use super::error::GradientBoostingClassifierError;
 
 /// Fixed scheduler weight for one profile-local `exp` call.
-// Future consumer: IP-11 derivative/initialization accounting; remove or reference when wired.
-#[allow(dead_code)]
 pub(crate) const EXP_WEIGHT: u64 = 8;
 /// Fixed scheduler weight for one profile-local `ln_1p` call.
-// Future consumer: IP-11 initialization accounting; remove or reference when wired.
-#[allow(dead_code)]
 pub(crate) const LOG1P_WEIGHT: u64 = 8;
-/// Per selected row per round derivative charge.
-// Future consumer: IP-11 round derivative debit; reassess at first wiring.
-#[allow(dead_code)]
-pub(crate) const DERIVATIVE_ROW_CHARGE: u64 = 16;
+/// Per selected row per round derivative charge (`EXP_WEIGHT + 8`).
+pub(crate) const DERIVATIVE_ROW_CHARGE: u64 = EXP_WEIGHT + 8;
 /// Initialization charge (count/ratio/envelope checks plus one `ln_1p`).
-// Future consumer: IP-11 static initialization charge; reassess at first wiring.
-#[allow(dead_code)]
-pub(crate) const INIT_CHARGE: u64 = 12;
+pub(crate) const INIT_CHARGE: u64 = 4 + LOG1P_WEIGHT;
 /// Per eligible boundary candidate charge.
-// Future consumer: IP-10 candidate search reserve; reassess at first wiring.
-#[allow(dead_code)]
 pub(crate) const CANDIDATE_CHARGE: u64 = 24;
 /// Per searchable-node parent/cache/queue overhead.
-// Future consumer: IP-10 node search reserve; reassess at first wiring.
-#[allow(dead_code)]
 pub(crate) const NODE_OVERHEAD: u64 = 16;
 
 /// Checked `usize -> u64` conversion with an enclosing overflow phase.
@@ -43,8 +31,6 @@ pub(crate) fn checked_u64_from_usize(
 }
 
 /// Checked stable merge-sort bound `u(n) * ceil_log2(n.max(2))`.
-// Future consumer: IP-10 search reserve; reassess at first wiring.
-#[allow(dead_code)]
 pub(crate) fn checked_sort_charge(
     n: usize,
     phase: &'static str,
@@ -72,8 +58,6 @@ pub(crate) fn checked_admission_sort_charge(
 }
 
 /// Checked winning-partition charge `3*u(n)`.
-// Future consumer: IP-10 partition debit; reassess at first wiring.
-#[allow(dead_code)]
 pub(crate) fn checked_partition_charge(n: usize) -> Result<u64, GradientBoostingClassifierError> {
     let phase = "partition charge";
     let u = checked_u64_from_usize(n, phase)?;
@@ -82,8 +66,6 @@ pub(crate) fn checked_partition_charge(n: usize) -> Result<u64, GradientBoosting
 }
 
 /// Checked flatten/topology charge `2*u(nodes)`.
-// Future consumer: IP-10 flatten debit; reassess at first wiring.
-#[allow(dead_code)]
 pub(crate) fn checked_flatten_charge(nodes: usize) -> Result<u64, GradientBoostingClassifierError> {
     let phase = "flatten charge";
     let u = checked_u64_from_usize(nodes, phase)?;
@@ -92,8 +74,6 @@ pub(crate) fn checked_flatten_charge(nodes: usize) -> Result<u64, GradientBoosti
 }
 
 /// Checked static admission/validation/initialization charge.
-// Future consumer: IP-11 static debit; reassess at first wiring.
-#[allow(dead_code)]
 pub(crate) fn static_charge_class(
     n: usize,
     d: usize,
@@ -123,8 +103,6 @@ pub(crate) fn static_charge_class(
 }
 
 /// Checked per-round derivative charge `DERIVATIVE_ROW_CHARGE * u(n)`.
-// Future consumer: IP-11 derivative debit; reassess at first wiring.
-#[allow(dead_code)]
 pub(crate) fn derivative_charge(n: usize) -> Result<u64, GradientBoostingClassifierError> {
     let phase = "derivative charge";
     let u = checked_u64_from_usize(n, phase)?;
@@ -133,8 +111,6 @@ pub(crate) fn derivative_charge(n: usize) -> Result<u64, GradientBoostingClassif
 }
 
 /// Checked per-node search reserve.
-// Future consumer: IP-10 search debit; reassess at first wiring.
-#[allow(dead_code)]
 pub(crate) fn search_reserve_class(
     d: usize,
     n: usize,
@@ -169,8 +145,6 @@ pub(crate) fn search_reserve_class(
 }
 
 /// Checked leaf-finalization charge `2*u(n) + 4`.
-// Future consumer: IP-10 leaf debit; reassess at first wiring.
-#[allow(dead_code)]
 pub(crate) fn leaf_charge_class(n: usize) -> Result<u64, GradientBoostingClassifierError> {
     let phase = "leaf charge";
     let u = checked_u64_from_usize(n, phase)?;
@@ -184,15 +158,11 @@ pub(crate) fn leaf_charge_class(n: usize) -> Result<u64, GradientBoostingClassif
 /// The `usize -> u64` conversion is infallible on the supported 32-bit and
 /// 64-bit targets; the fallible form preserves typed overflow handling if a
 /// wider `usize` target is ever introduced.
-// Future consumer: IP-11 score debit; reassess at first wiring.
-#[allow(dead_code)]
 pub(crate) fn score_charge(n: usize) -> Result<u64, GradientBoostingClassifierError> {
     checked_u64_from_usize(n, "score charge")
 }
 
 /// Overflow-safe searchability predicate using no `2 * min_samples_leaf`.
-// Future consumer: IP-10 node search; reassess at first wiring.
-#[allow(dead_code)]
 pub(crate) fn can_search(
     depth: usize,
     leaf_count: usize,
@@ -208,8 +178,6 @@ pub(crate) fn can_search(
 }
 
 /// Structural candidate eligibility for a boundary's child row counts.
-// Future consumer: IP-10 candidate eligibility; reassess at first wiring.
-#[allow(dead_code)]
 pub(crate) fn candidate_eligible(
     left_count: usize,
     right_count: usize,
@@ -231,8 +199,6 @@ pub(crate) struct WorkDebitRecord {
 
 /// Classifier scheduled work ledger mapping neutral failures to classifier
 /// error identities.
-// Future consumer: IP-10/IP-11 tree construction and fit orchestration; reassess at first wiring.
-#[allow(dead_code)]
 #[derive(Debug)]
 pub(crate) struct ClassifierWorkLedger {
     core: LedgerCore,
@@ -241,7 +207,6 @@ pub(crate) struct ClassifierWorkLedger {
 }
 
 impl ClassifierWorkLedger {
-    #[allow(dead_code)]
     pub(crate) fn new(budget: u64) -> Self {
         Self {
             core: LedgerCore::new(budget),
@@ -250,7 +215,6 @@ impl ClassifierWorkLedger {
         }
     }
 
-    #[allow(dead_code)]
     pub(crate) fn debit(
         &mut self,
         amount: u64,
@@ -283,22 +247,24 @@ impl ClassifierWorkLedger {
         result
     }
 
-    #[allow(dead_code)]
     pub(crate) fn add_row_visits(&mut self, rows: usize) {
         self.core.add_row_visits(rows);
     }
 
-    #[allow(dead_code)]
+    // Consumed by cfg(test) fit reports; production report surface is test-only.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn charged(&self) -> u64 {
         self.core.charged()
     }
 
-    #[allow(dead_code)]
+    // Consumed by cfg(test) fit reports; production report surface is test-only.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn budget(&self) -> u64 {
         self.core.budget()
     }
 
-    #[allow(dead_code)]
+    // Consumed by cfg(test) fit reports; production report surface is test-only.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn row_visits(&self) -> u64 {
         self.core.row_visits()
     }

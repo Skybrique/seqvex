@@ -71,8 +71,6 @@ pub(crate) fn classification_gain_term<T: ClassificationScalar>(
 }
 
 /// Cached-parent split-gain result, including the terms used for the net gain.
-// Future consumer: IP-10/IP-11 split-gain evaluation; remove when wired.
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ClassificationSplitGain<T> {
     pub(crate) left_term: T,
@@ -85,8 +83,6 @@ pub(crate) struct ClassificationSplitGain<T> {
 ///
 /// Order is fixed: left denominator, left term, right denominator, right term,
 /// then `((left + right) - parent) * 0.5 - gamma`.
-// Future consumer: IP-10/IP-11 split-gain evaluation; remove when wired.
-#[allow(dead_code)]
 pub(crate) fn split_gain_cached<T: ClassificationScalar>(
     left_gradient: T,
     left_curvature: T,
@@ -130,8 +126,6 @@ pub(crate) fn split_gain_cached<T: ClassificationScalar>(
 /// The unary negation precedes division, shrinkage is applied exactly once,
 /// and weight/shrinkage underflows and the leaf envelope are distinct typed
 /// failures.
-// Future consumer: IP-10 tree construction / IP-11 fitting; remove when wired.
-#[allow(dead_code)]
 pub(crate) fn leaf_delta<T: ClassificationScalar>(
     gradient: T,
     denominator: T,

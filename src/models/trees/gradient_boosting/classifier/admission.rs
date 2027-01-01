@@ -62,8 +62,6 @@ fn checked_actual_admission_sort(count: u128) -> Result<u64, GradientBoostingCla
 /// Either arithmetic failure is the same step-10 `"static work charge"`
 /// identity that `static_charge_class` would report, so no earlier admission
 /// failure is displaced.
-// Future consumer: IP-11 fit orchestration (admission before static debit); reassess at first wiring.
-#[allow(dead_code)]
 pub(crate) fn admit_classifier<P: ClassifierMemoryScalar, R: FeatureRow<P>>(
     features: &[R],
     labels: &[u8],

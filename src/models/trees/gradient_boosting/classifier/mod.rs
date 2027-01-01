@@ -8,8 +8,12 @@
 mod admission;
 mod build;
 pub(crate) mod error;
+pub(crate) mod fit;
 mod memory;
 mod numerics;
 mod scoring;
 pub(crate) mod spec;
 mod work;
+
+#[cfg(test)]
+mod replay_tests;

@@ -10,8 +10,8 @@
 //! deferred and is not implemented here.
 //!
 //! Binary-classification metadata (specification, limits, error identities and
-//! `SXCB` v1 constants) is exposed; classifier fitting, serving, conversion and
-//! artifact operations are not yet implemented.
+//! `SXCB` v1 constants) plus native Profile A/C fitters and models are exposed;
+//! classifier serving, conversion and artifact operations are not yet implemented.
 
 mod admission;
 mod artifact;
@@ -40,6 +40,10 @@ pub use classifier::error::{
     GradientBoostingClassifierArtifactError, GradientBoostingClassifierBatchPredictError,
     GradientBoostingClassifierConversionError, GradientBoostingClassifierError,
     GradientBoostingClassifierFitError, GradientBoostingClassifierPredictError,
+};
+pub use classifier::fit::{
+    GradientBoostingClassifier, GradientBoostingClassifier64, fit_classifier_f32,
+    fit_classifier_f64,
 };
 pub use classifier::spec::{
     GradientBoostingClassifierArtifactLimits, GradientBoostingClassifierLimits,

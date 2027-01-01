@@ -60,7 +60,6 @@ impl ClassificationScalar for f32 {
 }
 
 /// Represented logistic derivative state for one validated row.
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct StableDerivative<T> {
     /// Represented `exp(-|F|)`.
@@ -80,7 +79,6 @@ pub(crate) struct StableDerivative<T> {
 /// `positive` selects the validated hard label (`true` for class `1`,
 /// `false` for class `0`). Non-finite margins and non-finite or negative
 /// curvature are rejected; represented curvature above `0.25` is preserved.
-#[allow(dead_code)]
 pub(crate) fn evaluate_stable<T: ClassificationScalar>(
     margin: T,
     positive: bool,
@@ -164,7 +162,6 @@ pub(crate) fn logistic_loss<T: ClassificationScalar>(
 /// Precondition: `n1` and `n0` are the positive selected class counts after
 /// single-class rejection. Equal counts return positive zero without a
 /// logarithm.
-#[allow(dead_code)]
 pub(crate) fn empirical_logodds<T: ClassificationScalar>(
     n1: usize,
     n0: usize,

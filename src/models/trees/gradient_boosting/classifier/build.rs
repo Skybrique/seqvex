@@ -4,8 +4,6 @@
 //! structural workspace. It constructs one deterministic breadth-first tree
 //! and returns only the built tree plus accounting/observation records.
 
-#![cfg_attr(not(test), allow(dead_code))]
-
 use std::fmt;
 
 use crate::models::trees::decision_tree::{
@@ -86,14 +84,24 @@ impl ClassifierBuildScalar for f32 {
 pub(crate) struct BuiltClassifierTree<P: ClassifierBuildScalar> {
     pub(crate) tree: P::Tree,
     pub(crate) nodes: usize,
+    // Diagnostic accounting consumed by cfg(test) fit reports and audit traces.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) leaf_count: usize,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) actual_candidates: u64,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) scheduled_candidates: u64,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) scheduled_candidate_evaluations: u64,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) actual_node_sort: u64,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) scheduled_node_sort: u64,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) actual_flatten_visits: u64,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) scheduled_flatten_visits: u64,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) winner: Option<(usize, P, P)>,
 }
 

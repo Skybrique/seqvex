@@ -33,8 +33,6 @@ impl ClassifierMemoryScalar for f32 {
 }
 
 /// Maps a neutral structural workspace failure to the classifier error.
-// Future consumer: IP-09/IP-10 workspace construction; remove when wired.
-#[allow(dead_code)]
 pub(crate) fn map_workspace_error(error: WorkspaceError) -> GradientBoostingClassifierError {
     match error {
         WorkspaceError::NodeCapacityOverflow => GradientBoostingClassifierError::NumericOverflow {
@@ -92,8 +90,6 @@ pub(crate) fn fit_workspace_peak_bytes<P: ClassifierMemoryScalar>(
 ///
 /// `node_capacities` are the actual per-tree node capacities to account for,
 /// including any candidate tree slots before installation.
-// Future consumer: IP-11/IP-12 model retained-storage accounting; remove when wired.
-#[allow(dead_code)]
 pub(crate) fn retained_bytes_for_model(
     fixed_model_bytes: usize,
     tree_slot_capacity: usize,

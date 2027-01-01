@@ -25,6 +25,7 @@ mod predict;
 mod row;
 #[allow(dead_code)]
 mod scoring;
+mod shared;
 mod spec;
 mod validate;
 mod work;

@@ -12,6 +12,9 @@ use crate::models::trees::support;
 use super::error::GradientBoostingError;
 use super::row::FeatureRow;
 use super::scoring::{CompensatedSum, Scalar, leaf_delta, split_gain};
+use super::shared::workspace::{
+    self as structural, ArenaNode, LeafRange, Task, TreeWorkspace, WorkspaceError,
+};
 use super::spec::GradientBoostingSpec;
 use super::work::{self, WorkLedger};
 
@@ -92,12 +95,6 @@ impl Profile for f32 {
     }
 }
 
-pub(crate) struct LeafRange<P> {
-    pub(crate) start: usize,
-    pub(crate) end: usize,
-    pub(crate) delta: P,
-}
-
 pub(crate) struct BuiltTree<P: Profile> {
     pub(crate) tree: P::Tree,
     pub(crate) nodes: usize,
@@ -137,14 +134,7 @@ pub(crate) struct NodeTrace<P> {
 }
 
 pub(crate) struct BuildWorkspace<P: Profile> {
-    arena: Vec<ArenaNode<P>>,
-    queue: Vec<Task>,
-    leaves: Vec<LeafRange<P>>,
-    order: Vec<usize>,
-    stack: Vec<(usize, usize)>,
-    final_index: Vec<usize>,
-    visited: Vec<bool>,
-    max_nodes: usize,
+    inner: TreeWorkspace<P>,
     #[cfg(test)]
     trace: Vec<NodeTrace<P>>,
     #[cfg(test)]
@@ -153,49 +143,14 @@ pub(crate) struct BuildWorkspace<P: Profile> {
 
 impl<P: Profile> BuildWorkspace<P> {
     pub(crate) fn new(max_leaves: usize) -> Result<Self, GradientBoostingError> {
-        let max_nodes = max_leaves
-            .checked_mul(2)
-            .and_then(|value| value.checked_sub(1))
-            .ok_or(GradientBoostingError::NumericOverflow {
+        let inner = TreeWorkspace::new(max_leaves).map_err(|error| match error {
+            WorkspaceError::NodeCapacityOverflow => GradientBoostingError::NumericOverflow {
                 phase: "tree node capacity",
-            })?;
-        let mut arena = Vec::new();
-        arena
-            .try_reserve_exact(max_nodes)
-            .map_err(|_| GradientBoostingError::AllocationFailed)?;
-        let mut queue = Vec::new();
-        queue
-            .try_reserve_exact(max_nodes)
-            .map_err(|_| GradientBoostingError::AllocationFailed)?;
-        let mut leaves = Vec::new();
-        leaves
-            .try_reserve_exact(max_leaves)
-            .map_err(|_| GradientBoostingError::AllocationFailed)?;
-        let mut order = Vec::new();
-        order
-            .try_reserve_exact(max_nodes)
-            .map_err(|_| GradientBoostingError::AllocationFailed)?;
-        let mut stack = Vec::new();
-        stack
-            .try_reserve_exact(max_nodes)
-            .map_err(|_| GradientBoostingError::AllocationFailed)?;
-        let mut final_index = Vec::new();
-        final_index
-            .try_reserve_exact(max_nodes)
-            .map_err(|_| GradientBoostingError::AllocationFailed)?;
-        let mut visited = Vec::new();
-        visited
-            .try_reserve_exact(max_nodes)
-            .map_err(|_| GradientBoostingError::AllocationFailed)?;
+            },
+            WorkspaceError::AllocationFailed => GradientBoostingError::AllocationFailed,
+        })?;
         Ok(Self {
-            arena,
-            queue,
-            leaves,
-            order,
-            stack,
-            final_index,
-            visited,
-            max_nodes,
+            inner,
             #[cfg(test)]
             trace: Vec::new(),
             #[cfg(test)]
@@ -204,13 +159,7 @@ impl<P: Profile> BuildWorkspace<P> {
     }
 
     fn clear(&mut self) {
-        self.arena.clear();
-        self.queue.clear();
-        self.leaves.clear();
-        self.order.clear();
-        self.stack.clear();
-        self.final_index.clear();
-        self.visited.clear();
+        self.inner.clear();
         #[cfg(test)]
         self.trace.clear();
     }
@@ -227,52 +176,18 @@ impl<P: Profile> BuildWorkspace<P> {
     }
 
     pub(crate) fn leaves(&self) -> &[LeafRange<P>] {
-        &self.leaves
+        self.inner.leaves()
     }
 
     pub(crate) fn logical_bytes(&self) -> usize {
-        self.arena.capacity() * size_of::<ArenaNode<P>>()
-            + self.queue.capacity() * size_of::<Task>()
-            + self.leaves.capacity() * size_of::<LeafRange<P>>()
-            + (self.order.capacity() + self.final_index.capacity()) * size_of::<usize>()
-            + self.stack.capacity() * size_of::<(usize, usize)>()
-            + self.visited.capacity() * size_of::<bool>()
-            + self.max_nodes * size_of::<P::Node>()
+        self.inner
+            .logical_bytes(size_of::<P::Node>())
+            .expect("structural workspace logical bytes fit allocated capacities")
     }
 }
 
 pub(crate) fn workspace_bytes<P: Profile>(max_leaves: usize) -> Option<usize> {
-    let max_nodes = max_leaves.checked_mul(2)?.checked_sub(1)?;
-    max_nodes
-        .checked_mul(size_of::<ArenaNode<P>>())?
-        .checked_add(max_nodes.checked_mul(size_of::<Task>())?)?
-        .checked_add(max_leaves.checked_mul(size_of::<LeafRange<P>>())?)?
-        .checked_add(max_nodes.checked_mul(2 * size_of::<usize>())?)?
-        .checked_add(max_nodes.checked_mul(size_of::<(usize, usize)>())?)?
-        .checked_add(max_nodes.checked_mul(size_of::<bool>())?)?
-        .checked_add(max_nodes.checked_mul(size_of::<P::Node>())?)
-}
-
-#[derive(Debug, Clone, Copy)]
-enum ArenaNode<P> {
-    Placeholder,
-    Split {
-        feature: usize,
-        threshold: P,
-        left: usize,
-        right: usize,
-    },
-    Leaf {
-        delta: P,
-    },
-}
-
-#[derive(Debug, Clone, Copy)]
-struct Task {
-    node: usize,
-    start: usize,
-    end: usize,
-    depth: usize,
+    structural::workspace_bytes::<P>(max_leaves, size_of::<P::Node>())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -294,8 +209,8 @@ pub(crate) fn build_tree<P: Profile, R: FeatureRow<P>>(
     let rows = slot_order.len();
     let dimension = features.first().map_or(0, FeatureRow::width);
 
-    workspace.arena.push(ArenaNode::Placeholder);
-    workspace.queue.push(Task {
+    workspace.inner.arena.push(ArenaNode::Placeholder);
+    workspace.inner.queue.push(Task {
         node: 0,
         start: 0,
         end: rows,
@@ -311,8 +226,8 @@ pub(crate) fn build_tree<P: Profile, R: FeatureRow<P>>(
     let mut root_winner: Option<(usize, P, P)> = None;
     let mut head = 0usize;
 
-    while head < workspace.queue.len() {
-        let task = workspace.queue[head];
+    while head < workspace.inner.queue.len() {
+        let task = workspace.inner.queue[head];
         head += 1;
         let count = task.end - task.start;
         let can_search = task.depth < spec.max_depth
@@ -321,8 +236,8 @@ pub(crate) fn build_tree<P: Profile, R: FeatureRow<P>>(
 
         if !can_search {
             finalize_leaf::<P>(
-                &mut workspace.arena,
-                &mut workspace.leaves,
+                &mut workspace.inner.arena,
+                &mut workspace.inner.leaves,
                 task.node,
                 task.start,
                 task.end,
@@ -461,11 +376,11 @@ pub(crate) fn build_tree<P: Profile, R: FeatureRow<P>>(
             );
             let mid = task.start + left_count;
 
-            let left_node = workspace.arena.len();
-            workspace.arena.push(ArenaNode::Placeholder);
-            let right_node = workspace.arena.len();
-            workspace.arena.push(ArenaNode::Placeholder);
-            workspace.arena[task.node] = ArenaNode::Split {
+            let left_node = workspace.inner.arena.len();
+            workspace.inner.arena.push(ArenaNode::Placeholder);
+            let right_node = workspace.inner.arena.len();
+            workspace.inner.arena.push(ArenaNode::Placeholder);
+            workspace.inner.arena[task.node] = ArenaNode::Split {
                 feature,
                 threshold,
                 left: left_node,
@@ -473,13 +388,13 @@ pub(crate) fn build_tree<P: Profile, R: FeatureRow<P>>(
             };
             leaf_count += 1;
 
-            workspace.queue.push(Task {
+            workspace.inner.queue.push(Task {
                 node: left_node,
                 start: task.start,
                 end: mid,
                 depth: task.depth + 1,
             });
-            workspace.queue.push(Task {
+            workspace.inner.queue.push(Task {
                 node: right_node,
                 start: mid,
                 end: task.end,
@@ -487,8 +402,8 @@ pub(crate) fn build_tree<P: Profile, R: FeatureRow<P>>(
             });
         } else {
             finalize_leaf::<P>(
-                &mut workspace.arena,
-                &mut workspace.leaves,
+                &mut workspace.inner.arena,
+                &mut workspace.inner.leaves,
                 task.node,
                 task.start,
                 task.end,
@@ -501,7 +416,7 @@ pub(crate) fn build_tree<P: Profile, R: FeatureRow<P>>(
         }
     }
 
-    let node_count = workspace.arena.len();
+    let node_count = workspace.inner.arena.len();
     let flatten =
         work::flatten_charge(node_count).ok_or(GradientBoostingError::NumericOverflow {
             phase: "flatten charge",
@@ -514,19 +429,19 @@ pub(crate) fn build_tree<P: Profile, R: FeatureRow<P>>(
     // Buffer initialization/reset is not a node-processing visit under §4.6;
     // the two charged visits are the validated preorder walk (topology plus
     // final-index assignment) and the final-node construction below.
-    workspace.visited.resize(node_count, false);
-    workspace.final_index.resize(node_count, 0usize);
-    workspace.stack.push((0usize, 0usize));
-    while let Some((index, depth)) = workspace.stack.pop() {
-        if index >= node_count || workspace.visited[index] {
+    workspace.inner.visited.resize(node_count, false);
+    workspace.inner.final_index.resize(node_count, 0usize);
+    workspace.inner.stack.push((0usize, 0usize));
+    while let Some((index, depth)) = workspace.inner.stack.pop() {
+        if index >= node_count || workspace.inner.visited[index] {
             return Err(GradientBoostingError::InvalidTopology);
         }
-        workspace.visited[index] = true;
+        workspace.inner.visited[index] = true;
         actual_flatten_visits += 1;
         deepest = deepest.max(depth);
-        workspace.final_index[index] = workspace.order.len();
-        workspace.order.push(index);
-        match workspace.arena[index] {
+        workspace.inner.final_index[index] = workspace.inner.order.len();
+        workspace.inner.order.push(index);
+        match workspace.inner.arena[index] {
             ArenaNode::Leaf { delta } => {
                 if !delta.is_finite() || delta.abs() > P::target_limit() {
                     return Err(GradientBoostingError::NumericOverflow {
@@ -548,13 +463,13 @@ pub(crate) fn build_tree<P: Profile, R: FeatureRow<P>>(
                 {
                     return Err(GradientBoostingError::InvalidTopology);
                 }
-                workspace.stack.push((right, depth + 1));
-                workspace.stack.push((left, depth + 1));
+                workspace.inner.stack.push((right, depth + 1));
+                workspace.inner.stack.push((left, depth + 1));
             }
             ArenaNode::Placeholder => return Err(GradientBoostingError::InvalidTopology),
         }
     }
-    if workspace.order.len() != node_count
+    if workspace.inner.order.len() != node_count
         || leaves_seen > spec.max_leaves
         || deepest > spec.max_depth
     {
@@ -568,9 +483,9 @@ pub(crate) fn build_tree<P: Profile, R: FeatureRow<P>>(
     final_nodes
         .try_reserve_exact(node_count)
         .map_err(|_| GradientBoostingError::AllocationFailed)?;
-    for &old in &workspace.order {
+    for &old in &workspace.inner.order {
         actual_flatten_visits += 1;
-        final_nodes.push(match workspace.arena[old] {
+        final_nodes.push(match workspace.inner.arena[old] {
             ArenaNode::Leaf { delta } => P::make_leaf(delta),
             ArenaNode::Split {
                 feature,
@@ -580,15 +495,15 @@ pub(crate) fn build_tree<P: Profile, R: FeatureRow<P>>(
             } => P::make_split(
                 feature,
                 threshold,
-                workspace.final_index[left],
-                workspace.final_index[right],
+                workspace.inner.final_index[left],
+                workspace.inner.final_index[right],
             ),
             ArenaNode::Placeholder => return Err(GradientBoostingError::InvalidTopology),
         });
     }
 
     let tree = P::make_tree(dimension, final_nodes);
-    if workspace.leaves.len() != leaf_count {
+    if workspace.inner.leaves.len() != leaf_count {
         return Err(GradientBoostingError::InvalidTopology);
     }
     Ok(BuiltTree {

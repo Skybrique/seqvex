@@ -6,5 +6,7 @@
 //! serving, conversion and artifact operations are added by later packages.
 
 pub(crate) mod error;
+mod memory;
 mod numerics;
+mod scoring;
 pub(crate) mod spec;

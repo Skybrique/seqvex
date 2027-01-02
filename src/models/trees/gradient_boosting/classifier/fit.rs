@@ -153,7 +153,6 @@ impl GradientBoostingClassifier {
         self.retained_bytes
     }
 
-    #[cfg(test)]
     pub(crate) fn serving_profile(&self) -> ServingProfile {
         self.profile
     }

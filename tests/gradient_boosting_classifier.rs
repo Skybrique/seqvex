@@ -283,3 +283,46 @@ fn caller_inputs_are_preserved_and_whole_fit_replacement_is_caller_owned() {
     assert_eq!(labels, label_snapshot);
     assert_eq!(eligible, eligible_snapshot);
 }
+
+#[test]
+fn two_round_serving_matches_independent_tree_reconstruction_and_probabilities() {
+    let features64 = features64();
+    let labels = vec![0u8, 0, 1, 1];
+    let model64 = fit_classifier_f64(&features64, &labels, &[0, 1, 2, 3], &spec64(2)).unwrap();
+    let reconstructed64 = margins64(&model64, &features64);
+    let expected_probability64 = [
+        0x3fc40aa203c08450_u64,
+        0x3fc40aa203c08450,
+        0x3feafd577f0fdeec,
+        0x3feafd577f0fdeec,
+    ];
+    for (index, row) in features64.iter().enumerate() {
+        let margin = model64.predict_margin(row).unwrap();
+        assert_eq!(margin.to_bits(), reconstructed64[index].to_bits());
+        let probability = model64.predict_probability(row).unwrap();
+        assert_eq!(probability.to_bits(), expected_probability64[index]);
+        assert_eq!(
+            model64
+                .predict_class(row, GradientBoostingClassifier64::DEFAULT_THRESHOLD)
+                .unwrap(),
+            u8::from(index >= 2)
+        );
+    }
+
+    let features32 = features32();
+    let model32 = fit_classifier_f32(&features32, &labels, &[0, 1, 2, 3], &spec32(2)).unwrap();
+    let reconstructed32 = margins32(&model32, &features32);
+    let expected_probability32 = [0x3e205511_u32, 0x3e205511, 0x3f57eabc, 0x3f57eabc];
+    for (index, row) in features32.iter().enumerate() {
+        let margin = model32.predict_margin(row).unwrap();
+        assert_eq!(margin.to_bits(), reconstructed32[index].to_bits());
+        let probability = model32.predict_probability(row).unwrap();
+        assert_eq!(probability.to_bits(), expected_probability32[index]);
+        assert_eq!(
+            model32
+                .predict_class(row, GradientBoostingClassifier::DEFAULT_THRESHOLD)
+                .unwrap(),
+            u8::from(index >= 2)
+        );
+    }
+}

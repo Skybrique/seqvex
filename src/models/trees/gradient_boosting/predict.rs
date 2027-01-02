@@ -7,14 +7,12 @@
 use crate::foundation::numerical::{Vector, Vector64};
 use crate::foundation::observation::Observation;
 use crate::foundation::state::StateModel;
-use crate::models::trees::decision_tree::{
-    DecisionTree, DecisionTree64, DecisionTreeNode, DecisionTreeNode64,
-};
+use crate::models::trees::decision_tree::{DecisionTree, DecisionTree64};
 
-use super::error::{
-    GradientBoostingBatchPredictError, GradientBoostingError, ServingField, ServingProfile,
-};
+use super::error::{GradientBoostingBatchPredictError, GradientBoostingError, ServingProfile};
 use super::fit::{GradientBoosting, GradientBoosting64};
+use super::scoring::Scalar;
+use super::shared::score::{ScoreFailure, accumulate_margin};
 use super::spec::{A_TARGET_LIMIT_LOG2, B_SERVING_MAX_ABS_LOG2};
 
 fn a_limit() -> f64 {
@@ -25,50 +23,25 @@ fn c_limit() -> f32 {
     2.0_f32.powi(B_SERVING_MAX_ABS_LOG2)
 }
 
-fn predict_leaf_64(tree: &DecisionTree64, slice: &[f64]) -> Result<f64, GradientBoostingError> {
-    let nodes = tree.nodes();
-    let mut node = 0_usize;
-    for _ in 0..=nodes.len() {
-        match &nodes[node] {
-            DecisionTreeNode64::Leaf { value } => return Ok(*value),
-            DecisionTreeNode64::Split {
-                feature_index,
-                threshold,
-                left,
-                right,
-            } => {
-                node = if slice[*feature_index] <= *threshold {
-                    *left
-                } else {
-                    *right
-                };
-            }
-        }
+fn map_score_failure<P: Scalar>(
+    failure: ScoreFailure<P>,
+    profile: ServingProfile,
+) -> GradientBoostingError {
+    match failure {
+        ScoreFailure::MalformedTraversal => GradientBoostingError::MalformedTraversal,
+        ScoreFailure::NonFiniteInitial => GradientBoostingError::NonFiniteOutput { round: 0 },
+        ScoreFailure::NonFiniteRound { round } => GradientBoostingError::NonFiniteOutput { round },
+        ScoreFailure::Envelope {
+            field,
+            round,
+            value,
+        } => GradientBoostingError::ServingEnvelopeExceeded {
+            profile,
+            field,
+            round,
+            value: value.to_f64(),
+        },
     }
-    Err(GradientBoostingError::MalformedTraversal)
-}
-
-fn predict_leaf_32(tree: &DecisionTree, slice: &[f32]) -> Result<f32, GradientBoostingError> {
-    let nodes = tree.nodes();
-    let mut node = 0_usize;
-    for _ in 0..=nodes.len() {
-        match &nodes[node] {
-            DecisionTreeNode::Leaf { value } => return Ok(*value),
-            DecisionTreeNode::Split {
-                feature_index,
-                threshold,
-                left,
-                right,
-            } => {
-                node = if slice[*feature_index] <= *threshold {
-                    *left
-                } else {
-                    *right
-                };
-            }
-        }
-    }
-    Err(GradientBoostingError::MalformedTraversal)
 }
 
 impl GradientBoosting64 {
@@ -148,36 +121,13 @@ impl GradientBoosting64 {
             return Err(GradientBoostingError::NonFiniteInput { row: row_index });
         }
         let slice = row.as_slice();
-
-        let limit = a_limit();
-        let mut score = self.initial_score();
-        if !score.is_finite() {
-            return Err(GradientBoostingError::NonFiniteOutput { round: 0 });
-        }
-        if score.abs() > limit {
-            return Err(GradientBoostingError::ServingEnvelopeExceeded {
-                profile: ServingProfile::A,
-                field: ServingField::InitialScore,
-                round: 0,
-                value: score,
-            });
-        }
-        for (round, tree) in self.trees().iter().enumerate() {
-            let delta = predict_leaf_64(tree, slice)?;
-            score += delta;
-            if !score.is_finite() {
-                return Err(GradientBoostingError::NonFiniteOutput { round });
-            }
-            if score.abs() > limit {
-                return Err(GradientBoostingError::ServingEnvelopeExceeded {
-                    profile: ServingProfile::A,
-                    field: ServingField::Prediction,
-                    round,
-                    value: score,
-                });
-            }
-        }
-        Ok(score)
+        accumulate_margin::<f64, DecisionTree64>(
+            self.initial_score(),
+            self.trees(),
+            slice,
+            a_limit(),
+        )
+        .map_err(|failure| map_score_failure(failure, ServingProfile::A))
     }
 }
 
@@ -258,36 +208,8 @@ impl GradientBoosting {
             return Err(GradientBoostingError::NonFiniteInput { row: row_index });
         }
         let slice = row.as_slice();
-
-        let limit = c_limit();
-        let mut score = self.initial_score();
-        if !score.is_finite() {
-            return Err(GradientBoostingError::NonFiniteOutput { round: 0 });
-        }
-        if score.abs() > limit {
-            return Err(GradientBoostingError::ServingEnvelopeExceeded {
-                profile: self.serving_profile(),
-                field: ServingField::InitialScore,
-                round: 0,
-                value: f64::from(score),
-            });
-        }
-        for (round, tree) in self.trees().iter().enumerate() {
-            let delta = predict_leaf_32(tree, slice)?;
-            score += delta;
-            if !score.is_finite() {
-                return Err(GradientBoostingError::NonFiniteOutput { round });
-            }
-            if score.abs() > limit {
-                return Err(GradientBoostingError::ServingEnvelopeExceeded {
-                    profile: self.serving_profile(),
-                    field: ServingField::Prediction,
-                    round,
-                    value: f64::from(score),
-                });
-            }
-        }
-        Ok(score)
+        accumulate_margin::<f32, DecisionTree>(self.initial_score(), self.trees(), slice, c_limit())
+            .map_err(|failure| map_score_failure(failure, self.serving_profile()))
     }
 }
 

@@ -11,6 +11,7 @@ pub(crate) mod error;
 pub(crate) mod fit;
 mod memory;
 mod numerics;
+mod predict;
 mod scoring;
 pub(crate) mod spec;
 mod work;

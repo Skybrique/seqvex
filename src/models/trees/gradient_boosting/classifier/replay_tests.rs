@@ -11,16 +11,20 @@ use std::process::Command;
 use sha2::{Digest, Sha256};
 
 use crate::foundation::numerical::{Vector, Vector64};
+use crate::foundation::observation::Observation;
+use crate::foundation::state::StateModel;
 use crate::models::trees::decision_tree::{
     DecisionTree, DecisionTree64, DecisionTreeNode, DecisionTreeNode64,
 };
 
+use super::super::error::{ServingField, ServingProfile};
 use super::build::{
     ClassifierCandidateTrace, ClassifierFeatureTrace, ClassifierLeafTrace, ClassifierNodeTrace,
 };
-use super::error::GradientBoostingClassifierError;
+use super::error::{GradientBoostingClassifierBatchPredictError, GradientBoostingClassifierError};
 use super::fit::{
-    AuditFitTrace, AuditRoundRecord, AuditStageSnapshot, FitReport, RoundWinner,
+    AuditFitTrace, AuditRoundRecord, AuditStageSnapshot, FitReport, GradientBoostingClassifier,
+    GradientBoostingClassifier64, RoundWinner, fit_classifier_f32, fit_classifier_f64,
     fit_with_audit_trace_f32, fit_with_audit_trace_f64,
 };
 use super::spec::{GradientBoostingClassifierSpec32, GradientBoostingClassifierSpec64};
@@ -31,6 +35,19 @@ const FIXTURE_SHA256: &str = "a90ccc337c85c2416880745b063e61358cd438309e3f5e0837
 const CHILD_TEST_NAME: &str =
     "models::trees::gradient_boosting::classifier::replay_tests::replay_child_probe";
 const PARENT_TEST_NAME: &str = "models::trees::gradient_boosting::classifier::replay_tests::gradient_boosting_classifier_replay_in_process_and_fresh_processes";
+
+const CG08_TRAINING_TRANSCRIPT_BYTES: usize = 9860;
+const CG08_TRAINING_TRANSCRIPT_SHA256: &str =
+    "de8f1e5dc4562690e8d749293fc4a156fd6b2760b83747fdfcce1090ac7d5840";
+const SERVING_EXTENSION_VERSION: &str = "GB-BC-REPLAY-0.2-1-SERVING-1";
+const CG09_EXTENDED_TRANSCRIPT_BYTES: usize = 13237;
+const CG09_EXTENDED_TRANSCRIPT_SHA256: &str =
+    "9de08a2e8d322a075c1f92d59afe7c2f9a2e600162f2db10a6c0de44705f813b";
+const CG09_SERVING_EXTENSION_BYTES: usize = 3377;
+const CG09_SERVING_EXTENSION_SHA256: &str =
+    "953c88fb3daf80bf9ff4c2bd4b19604101b2752e434291a6866f93b93279b70a";
+const SERVING_EXTENSION_MAGIC: &[u8] = b"GB-BC-REPLAY-SERVING-EXTENSION\0";
+const SERVING_PROBE_ROWS: [[f64; 3]; 2] = [[0.5, 1.0, 2.0], [2.0, 0.5, 0.5]];
 
 const FEATURES: [[f64; 3]; 12] = [
     [0.0, 1.0, 0.5],
@@ -827,6 +844,536 @@ fn build_canonical_transcript() -> Vec<u8> {
     out
 }
 
+fn encode_profile_tag(profile: ServingProfile) -> u8 {
+    match profile {
+        ServingProfile::A => 0,
+        ServingProfile::B => 1,
+        ServingProfile::C => 2,
+    }
+}
+
+fn encode_field_tag(field: ServingField) -> u8 {
+    match field {
+        ServingField::InitialScore => 0,
+        ServingField::Leaf => 1,
+        ServingField::Prediction => 2,
+    }
+}
+
+fn encode_classifier_error(out: &mut Vec<u8>, error: &GradientBoostingClassifierError) {
+    match error {
+        GradientBoostingClassifierError::DimensionMismatch { expected, actual } => {
+            push_u8(out, 1);
+            push_u64(out, *expected as u64);
+            push_u64(out, *actual as u64);
+        }
+        GradientBoostingClassifierError::NonFiniteInput { row } => {
+            push_u8(out, 2);
+            push_u64(out, *row as u64);
+        }
+        GradientBoostingClassifierError::NonFiniteOutput { round } => {
+            push_u8(out, 3);
+            push_u64(out, *round as u64);
+        }
+        GradientBoostingClassifierError::ServingEnvelopeExceeded {
+            profile,
+            field,
+            round,
+            value,
+        } => {
+            push_u8(out, 4);
+            push_u8(out, encode_profile_tag(*profile));
+            push_u8(out, encode_field_tag(*field));
+            push_u64(out, *round as u64);
+            push_u64(out, value.to_bits());
+        }
+        GradientBoostingClassifierError::MalformedTraversal => push_u8(out, 5),
+        GradientBoostingClassifierError::InvalidThreshold { value } => {
+            push_u8(out, 6);
+            if value.is_nan() {
+                push_u8(out, 0);
+            } else {
+                push_u8(out, 1);
+                push_u64(out, value.to_bits());
+            }
+        }
+        GradientBoostingClassifierError::NumericOverflow { phase } => {
+            push_u8(out, 7);
+            push_phase(out, phase);
+        }
+        GradientBoostingClassifierError::BatchTooLarge {
+            requested,
+            limit,
+            evaluated_rows,
+        } => {
+            push_u8(out, 8);
+            push_u64(out, *requested as u64);
+            push_u64(out, *limit as u64);
+            push_u64(out, *evaluated_rows as u64);
+        }
+        GradientBoostingClassifierError::AllocationFailed => push_u8(out, 9),
+        other => panic!("unexpected classifier serving error: {other:?}"),
+    }
+}
+
+fn encode_batch_error(out: &mut Vec<u8>, error: &GradientBoostingClassifierBatchPredictError) {
+    push_u64(out, error.evaluated_rows as u64);
+    match error.row {
+        None => push_u8(out, 0),
+        Some(row) => {
+            push_u8(out, 1);
+            push_u64(out, row as u64);
+        }
+    }
+    encode_classifier_error(out, &error.cause);
+}
+
+fn model_digest64(model: &GradientBoostingClassifier64) -> [u8; 32] {
+    let mut bytes = Vec::new();
+    push_u64(&mut bytes, model.initial_score().to_bits());
+    push_u64(&mut bytes, model.feature_dimension() as u64);
+    push_u64(&mut bytes, model.rounds() as u64);
+    push_u64(&mut bytes, model.max_predictions() as u64);
+    push_u64(&mut bytes, model.retained_bytes() as u64);
+    for tree in model.trees() {
+        encode_tree64(&mut bytes, tree);
+    }
+    sha256(&bytes)
+}
+
+fn model_digest32(model: &GradientBoostingClassifier) -> [u8; 32] {
+    let mut bytes = Vec::new();
+    push_u32(&mut bytes, model.initial_score().to_bits());
+    push_u64(&mut bytes, model.feature_dimension() as u64);
+    push_u64(&mut bytes, model.rounds() as u64);
+    push_u64(&mut bytes, model.max_predictions() as u64);
+    push_u64(&mut bytes, model.retained_bytes() as u64);
+    for tree in model.trees() {
+        encode_tree32(&mut bytes, tree);
+    }
+    sha256(&bytes)
+}
+
+fn serving_probe_rows64() -> Vec<Vector64> {
+    let mut rows = features64();
+    for row in SERVING_PROBE_ROWS {
+        rows.push(Vector64::from_slice(&row));
+    }
+    rows
+}
+
+fn serving_probe_rows32() -> Vec<Vector> {
+    let mut rows = features32();
+    for row in SERVING_PROBE_ROWS {
+        let native = row.map(|value| value as f32);
+        rows.push(Vector::from_slice(&native));
+    }
+    rows
+}
+
+fn append_serving_profile64(out: &mut Vec<u8>) {
+    push_u8(out, 0);
+    let features = features64();
+    let labels = LABELS.to_vec();
+    let eligible = eligible();
+    let spec = spec64(3);
+    let model = fit_classifier_f64(&features, &labels, &eligible, &spec).expect("f64 replay model");
+    let rows = serving_probe_rows64();
+    // Confirm probe rows are not training rows.
+    for probe in SERVING_PROBE_ROWS {
+        let probe = Vector64::from_slice(&probe);
+        assert!(!features.contains(&probe));
+    }
+    push_u64(out, rows.len() as u64);
+    for row in &rows {
+        push_u64(out, row.len() as u64);
+        for value in row.as_slice() {
+            push_u64(out, value.to_bits());
+        }
+    }
+    let digest_before = model_digest64(&model);
+    for row in &rows {
+        let margin = model.predict_margin(row).unwrap();
+        let probability = model.predict_probability(row).unwrap();
+        let class = model
+            .predict_class(row, GradientBoostingClassifier64::DEFAULT_THRESHOLD)
+            .unwrap();
+        push_u64(out, margin.to_bits());
+        push_u64(out, probability.to_bits());
+        push_u8(out, class);
+        for threshold in [0.0_f64, 0.25, 0.5, 0.75, 1.0, -0.0] {
+            push_u8(out, model.predict_class(row, threshold).unwrap());
+        }
+        let bits = probability.to_bits();
+        let predecessor = if probability == 0.0 {
+            0.0_f64
+        } else {
+            f64::from_bits(bits - 1)
+        };
+        let successor = if probability == 1.0 {
+            1.0_f64
+        } else {
+            f64::from_bits(bits + 1)
+        };
+        push_u64(out, predecessor.to_bits());
+        push_u64(out, probability.to_bits());
+        push_u64(out, successor.to_bits());
+        push_u8(out, model.predict_class(row, predecessor).unwrap());
+        push_u8(out, model.predict_class(row, probability).unwrap());
+        push_u8(out, model.predict_class(row, successor).unwrap());
+        let state0 = model
+            .update(&0.0_f64, &Observation::new(row.clone()))
+            .unwrap();
+        let state1 = model
+            .update(&f64::NAN, &Observation::new(row.clone()))
+            .unwrap();
+        assert_eq!(state0.to_bits(), probability.to_bits());
+        assert_eq!(state1.to_bits(), probability.to_bits());
+        push_u64(out, state0.to_bits());
+    }
+    let batch: Vec<Observation<Vector64>> = rows.iter().cloned().map(Observation::new).collect();
+    let grouped_margin = model.predict_margin_batch(&batch, rows.len()).unwrap();
+    let grouped_probability = model.predict_probability_batch(&batch, rows.len()).unwrap();
+    let grouped_class = model
+        .predict_class_batch(
+            &batch,
+            rows.len(),
+            GradientBoostingClassifier64::DEFAULT_THRESHOLD,
+        )
+        .unwrap();
+    push_u64(out, grouped_margin.len() as u64);
+    for (index, row) in rows.iter().enumerate() {
+        assert_eq!(
+            grouped_margin[index].to_bits(),
+            model.predict_margin(row).unwrap().to_bits()
+        );
+        assert_eq!(
+            grouped_probability[index].to_bits(),
+            model.predict_probability(row).unwrap().to_bits()
+        );
+        assert_eq!(
+            grouped_class[index],
+            model
+                .predict_class(row, GradientBoostingClassifier64::DEFAULT_THRESHOLD)
+                .unwrap()
+        );
+        push_u64(out, grouped_margin[index].to_bits());
+        push_u64(out, grouped_probability[index].to_bits());
+        push_u8(out, grouped_class[index]);
+    }
+    // Threshold validation failures.
+    for value in [
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        -0.25,
+        1.25,
+        -f64::from_bits(1),
+        f64::from_bits(0x3ff0000000000001),
+    ] {
+        let error = model.predict_class(&rows[0], value).unwrap_err();
+        encode_classifier_error(out, &error);
+    }
+    // Scalar dimension and non-finite input failures.
+    let dimension_error = model
+        .predict_margin(&Vector64::from_slice(&[0.0, 1.0]))
+        .unwrap_err();
+    encode_classifier_error(out, &dimension_error);
+    let non_finite = model
+        .predict_margin(&Vector64::from_slice(&[0.0, f64::NAN, 0.0]))
+        .unwrap_err();
+    encode_classifier_error(out, &non_finite);
+    // Empty requests succeed even with cap zero.
+    let empty: Vec<Observation<Vector64>> = Vec::new();
+    push_u64(
+        out,
+        model.predict_margin_batch(&empty, 0).unwrap().len() as u64,
+    );
+    push_u64(
+        out,
+        model.predict_probability_batch(&empty, 0).unwrap().len() as u64,
+    );
+    push_u64(
+        out,
+        model.predict_class_batch(&empty, 0, 0.5).unwrap().len() as u64,
+    );
+    // Invalid threshold precedes empty, oversize and invalid-row handling.
+    encode_batch_error(
+        out,
+        &model.predict_class_batch(&empty, 0, f64::NAN).unwrap_err(),
+    );
+    encode_batch_error(
+        out,
+        &model.predict_class_batch(&batch, 0, f64::NAN).unwrap_err(),
+    );
+    let bad_row = Observation::new(Vector64::from_slice(&[0.0, f64::NAN, 0.0]));
+    let threshold_over_row = model
+        .predict_class_batch(
+            &[Observation::new(rows[0].clone()), bad_row.clone()],
+            64,
+            f64::INFINITY,
+        )
+        .unwrap_err();
+    encode_batch_error(out, &threshold_over_row);
+    // Oversize: caller cap smaller than model cap.
+    encode_batch_error(out, &model.predict_margin_batch(&batch, 4).unwrap_err());
+    // Model cap smaller than caller cap.
+    let mut capped_spec = spec64(3);
+    capped_spec.max_predictions = 4;
+    let capped = fit_classifier_f64(&features, &labels, &eligible, &capped_spec)
+        .expect("f64 capped replay model");
+    let capped_batch: Vec<Observation<Vector64>> =
+        rows[..5].iter().cloned().map(Observation::new).collect();
+    encode_batch_error(
+        out,
+        &capped.predict_margin_batch(&capped_batch, 16).unwrap_err(),
+    );
+    // Later-row progress and first-failure preservation.
+    let progress = vec![
+        Observation::new(rows[0].clone()),
+        Observation::new(rows[1].clone()),
+        bad_row.clone(),
+        Observation::new(rows[3].clone()),
+    ];
+    encode_batch_error(out, &model.predict_margin_batch(&progress, 64).unwrap_err());
+    encode_batch_error(
+        out,
+        &model.predict_probability_batch(&progress, 64).unwrap_err(),
+    );
+    encode_batch_error(
+        out,
+        &model.predict_class_batch(&progress, 64, 0.5).unwrap_err(),
+    );
+    let inf_row = Observation::new(Vector64::from_slice(&[f64::INFINITY, 0.0, 0.0]));
+    let multi_invalid = vec![Observation::new(rows[0].clone()), inf_row, bad_row];
+    encode_batch_error(
+        out,
+        &model.predict_margin_batch(&multi_invalid, 64).unwrap_err(),
+    );
+    let wrong_dim = Observation::new(Vector64::from_slice(&[0.0, 1.0]));
+    let dim_later = vec![Observation::new(rows[0].clone()), wrong_dim];
+    encode_batch_error(
+        out,
+        &model.predict_margin_batch(&dim_later, 64).unwrap_err(),
+    );
+    // Immutable model evidence.
+    let digest_after = model_digest64(&model);
+    assert_eq!(digest_before, digest_after);
+    out.extend_from_slice(&digest_before);
+    out.extend_from_slice(&digest_after);
+}
+
+fn append_serving_profile32(out: &mut Vec<u8>) {
+    push_u8(out, 1);
+    let features = features32();
+    let labels = LABELS.to_vec();
+    let eligible = eligible();
+    let spec = spec32(3);
+    let model = fit_classifier_f32(&features, &labels, &eligible, &spec).expect("f32 replay model");
+    let rows = serving_probe_rows32();
+    for probe in SERVING_PROBE_ROWS {
+        let native: Vec<f32> = probe.iter().map(|value| *value as f32).collect();
+        let probe = Vector::from_slice(&native);
+        assert!(!features.contains(&probe));
+    }
+    push_u64(out, rows.len() as u64);
+    for row in &rows {
+        push_u64(out, row.len() as u64);
+        for value in row.as_slice() {
+            push_u32(out, value.to_bits());
+        }
+    }
+    let digest_before = model_digest32(&model);
+    for row in &rows {
+        let margin = model.predict_margin(row).unwrap();
+        let probability = model.predict_probability(row).unwrap();
+        let class = model
+            .predict_class(row, GradientBoostingClassifier::DEFAULT_THRESHOLD)
+            .unwrap();
+        push_u32(out, margin.to_bits());
+        push_u32(out, probability.to_bits());
+        push_u8(out, class);
+        for threshold in [0.0_f32, 0.25, 0.5, 0.75, 1.0, -0.0] {
+            push_u8(out, model.predict_class(row, threshold).unwrap());
+        }
+        let bits = probability.to_bits();
+        let predecessor = if probability == 0.0 {
+            0.0_f32
+        } else {
+            f32::from_bits(bits - 1)
+        };
+        let successor = if probability == 1.0 {
+            1.0_f32
+        } else {
+            f32::from_bits(bits + 1)
+        };
+        push_u32(out, predecessor.to_bits());
+        push_u32(out, probability.to_bits());
+        push_u32(out, successor.to_bits());
+        push_u8(out, model.predict_class(row, predecessor).unwrap());
+        push_u8(out, model.predict_class(row, probability).unwrap());
+        push_u8(out, model.predict_class(row, successor).unwrap());
+        let state0 = model
+            .update(&0.0_f32, &Observation::new(row.clone()))
+            .unwrap();
+        let state1 = model
+            .update(&f32::NAN, &Observation::new(row.clone()))
+            .unwrap();
+        assert_eq!(state0.to_bits(), probability.to_bits());
+        assert_eq!(state1.to_bits(), probability.to_bits());
+        push_u32(out, state0.to_bits());
+    }
+    let batch: Vec<Observation<Vector>> = rows.iter().cloned().map(Observation::new).collect();
+    let grouped_margin = model.predict_margin_batch(&batch, rows.len()).unwrap();
+    let grouped_probability = model.predict_probability_batch(&batch, rows.len()).unwrap();
+    let grouped_class = model
+        .predict_class_batch(
+            &batch,
+            rows.len(),
+            GradientBoostingClassifier::DEFAULT_THRESHOLD,
+        )
+        .unwrap();
+    push_u64(out, grouped_margin.len() as u64);
+    for (index, row) in rows.iter().enumerate() {
+        assert_eq!(
+            grouped_margin[index].to_bits(),
+            model.predict_margin(row).unwrap().to_bits()
+        );
+        assert_eq!(
+            grouped_probability[index].to_bits(),
+            model.predict_probability(row).unwrap().to_bits()
+        );
+        assert_eq!(
+            grouped_class[index],
+            model
+                .predict_class(row, GradientBoostingClassifier::DEFAULT_THRESHOLD)
+                .unwrap()
+        );
+        push_u32(out, grouped_margin[index].to_bits());
+        push_u32(out, grouped_probability[index].to_bits());
+        push_u8(out, grouped_class[index]);
+    }
+    for value in [
+        f32::NAN,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        -0.25_f32,
+        1.25_f32,
+        -f32::from_bits(1),
+        f32::from_bits(0x3f800001),
+    ] {
+        let error = model.predict_class(&rows[0], value).unwrap_err();
+        encode_classifier_error(out, &error);
+    }
+    let dimension_error = model
+        .predict_margin(&Vector::from_slice(&[0.0, 1.0]))
+        .unwrap_err();
+    encode_classifier_error(out, &dimension_error);
+    let non_finite = model
+        .predict_margin(&Vector::from_slice(&[0.0, f32::NAN, 0.0]))
+        .unwrap_err();
+    encode_classifier_error(out, &non_finite);
+    let empty: Vec<Observation<Vector>> = Vec::new();
+    push_u64(
+        out,
+        model.predict_margin_batch(&empty, 0).unwrap().len() as u64,
+    );
+    push_u64(
+        out,
+        model.predict_probability_batch(&empty, 0).unwrap().len() as u64,
+    );
+    push_u64(
+        out,
+        model.predict_class_batch(&empty, 0, 0.5).unwrap().len() as u64,
+    );
+    encode_batch_error(
+        out,
+        &model.predict_class_batch(&empty, 0, f32::NAN).unwrap_err(),
+    );
+    encode_batch_error(
+        out,
+        &model.predict_class_batch(&batch, 0, f32::NAN).unwrap_err(),
+    );
+    let bad_row = Observation::new(Vector::from_slice(&[0.0, f32::NAN, 0.0]));
+    let threshold_over_row = model
+        .predict_class_batch(
+            &[Observation::new(rows[0].clone()), bad_row.clone()],
+            64,
+            f32::INFINITY,
+        )
+        .unwrap_err();
+    encode_batch_error(out, &threshold_over_row);
+    encode_batch_error(out, &model.predict_margin_batch(&batch, 4).unwrap_err());
+    let mut capped_spec = spec32(3);
+    capped_spec.max_predictions = 4;
+    let capped = fit_classifier_f32(&features, &labels, &eligible, &capped_spec)
+        .expect("f32 capped replay model");
+    let capped_batch: Vec<Observation<Vector>> =
+        rows[..5].iter().cloned().map(Observation::new).collect();
+    encode_batch_error(
+        out,
+        &capped.predict_margin_batch(&capped_batch, 16).unwrap_err(),
+    );
+    let progress = vec![
+        Observation::new(rows[0].clone()),
+        Observation::new(rows[1].clone()),
+        bad_row.clone(),
+        Observation::new(rows[3].clone()),
+    ];
+    encode_batch_error(out, &model.predict_margin_batch(&progress, 64).unwrap_err());
+    encode_batch_error(
+        out,
+        &model.predict_probability_batch(&progress, 64).unwrap_err(),
+    );
+    encode_batch_error(
+        out,
+        &model.predict_class_batch(&progress, 64, 0.5).unwrap_err(),
+    );
+    let inf_row = Observation::new(Vector::from_slice(&[f32::INFINITY, 0.0, 0.0]));
+    let multi_invalid = vec![Observation::new(rows[0].clone()), inf_row, bad_row];
+    encode_batch_error(
+        out,
+        &model.predict_margin_batch(&multi_invalid, 64).unwrap_err(),
+    );
+    let wrong_dim = Observation::new(Vector::from_slice(&[0.0, 1.0]));
+    let dim_later = vec![Observation::new(rows[0].clone()), wrong_dim];
+    encode_batch_error(
+        out,
+        &model.predict_margin_batch(&dim_later, 64).unwrap_err(),
+    );
+    let digest_after = model_digest32(&model);
+    assert_eq!(digest_before, digest_after);
+    out.extend_from_slice(&digest_before);
+    out.extend_from_slice(&digest_after);
+}
+
+fn build_serving_extension() -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(SERVING_EXTENSION_MAGIC);
+    push_bytes(&mut out, SERVING_EXTENSION_VERSION.as_bytes());
+    push_bytes(&mut out, FIXTURE_ID.as_bytes());
+    out.extend_from_slice(&sha256(&fixture_bytes()));
+    append_serving_profile64(&mut out);
+    append_serving_profile32(&mut out);
+    out
+}
+
+fn build_extended_transcript() -> Vec<u8> {
+    let training = build_canonical_transcript();
+    assert_eq!(training.len(), CG08_TRAINING_TRANSCRIPT_BYTES);
+    assert_eq!(hex(&sha256(&training)), CG08_TRAINING_TRANSCRIPT_SHA256);
+    let extension = build_serving_extension();
+    let mut out = training;
+    out.extend_from_slice(&extension);
+    out
+}
+
+fn serving_extension_metadata(transcript: &[u8]) -> (usize, String) {
+    assert!(transcript.len() > CG08_TRAINING_TRANSCRIPT_BYTES);
+    let extension = &transcript[CG08_TRAINING_TRANSCRIPT_BYTES..];
+    (extension.len(), hex(&sha256(extension)))
+}
+
 fn executable_metadata() -> (String, String) {
     let path = env::current_exe().expect("current executable");
     let bytes = std::fs::read(&path).expect("read current executable");
@@ -892,6 +1439,11 @@ fn parse_child_output(stdout: &str) -> Vec<u8> {
     let mut transcript_sha = None;
     let mut child_exe = None;
     let mut child_exe_sha = None;
+    let mut training_bytes = None;
+    let mut training_sha = None;
+    let mut serving_version = None;
+    let mut serving_bytes = None;
+    let mut serving_sha = None;
     for entry in metadata {
         if let Some(value) = entry.strip_prefix("fixture_id=") {
             fixture_id = Some(value.to_string());
@@ -903,6 +1455,16 @@ fn parse_child_output(stdout: &str) -> Vec<u8> {
             child_exe = Some(value.to_string());
         } else if let Some(value) = entry.strip_prefix("executable_sha256=") {
             child_exe_sha = Some(value.to_string());
+        } else if let Some(value) = entry.strip_prefix("training_projection_bytes=") {
+            training_bytes = Some(value.to_string());
+        } else if let Some(value) = entry.strip_prefix("training_projection_sha256=") {
+            training_sha = Some(value.to_string());
+        } else if let Some(value) = entry.strip_prefix("serving_extension_version=") {
+            serving_version = Some(value.to_string());
+        } else if let Some(value) = entry.strip_prefix("serving_extension_bytes=") {
+            serving_bytes = Some(value.to_string());
+        } else if let Some(value) = entry.strip_prefix("serving_extension_sha256=") {
+            serving_sha = Some(value.to_string());
         }
     }
     assert_eq!(fixture_id.as_deref(), Some(FIXTURE_ID));
@@ -911,6 +1473,81 @@ fn parse_child_output(stdout: &str) -> Vec<u8> {
     let (parent_exe, parent_sha) = executable_metadata();
     assert_eq!(child_exe.as_deref(), Some(parent_exe.as_str()));
     assert_eq!(child_exe_sha.as_deref(), Some(parent_sha.as_str()));
+    assert_eq!(
+        training_bytes
+            .as_deref()
+            .and_then(|value| value.parse::<usize>().ok()),
+        Some(CG08_TRAINING_TRANSCRIPT_BYTES),
+        "missing training projection identity"
+    );
+    assert_eq!(
+        training_sha.as_deref(),
+        Some(CG08_TRAINING_TRANSCRIPT_SHA256),
+        "missing training projection identity"
+    );
+    assert!(
+        transcript.len() > CG08_TRAINING_TRANSCRIPT_BYTES,
+        "missing serving extension payload"
+    );
+    let training = &transcript[..CG08_TRAINING_TRANSCRIPT_BYTES];
+    assert_eq!(
+        hex(&sha256(training)),
+        CG08_TRAINING_TRANSCRIPT_SHA256,
+        "training projection digest mismatch"
+    );
+    let extension = &transcript[CG08_TRAINING_TRANSCRIPT_BYTES..];
+    assert!(
+        extension.starts_with(SERVING_EXTENSION_MAGIC),
+        "invalid serving extension framing"
+    );
+    let rest = &extension[SERVING_EXTENSION_MAGIC.len()..];
+    assert!(rest.len() >= 4, "truncated serving extension version");
+    let version_len = u32::from_le_bytes([rest[0], rest[1], rest[2], rest[3]]) as usize;
+    assert!(
+        rest.len() >= 4 + version_len,
+        "truncated serving extension version"
+    );
+    assert_eq!(
+        &rest[4..4 + version_len],
+        SERVING_EXTENSION_VERSION.as_bytes(),
+        "invalid serving extension version"
+    );
+    assert_eq!(
+        serving_version.as_deref(),
+        Some(SERVING_EXTENSION_VERSION),
+        "missing serving extension identity"
+    );
+    assert_eq!(
+        serving_bytes
+            .as_deref()
+            .and_then(|value| value.parse::<usize>().ok()),
+        Some(extension.len()),
+        "serving extension length mismatch"
+    );
+    let extension_digest = hex(&sha256(extension));
+    assert_eq!(
+        serving_sha.as_deref(),
+        Some(extension_digest.as_str()),
+        "serving extension digest mismatch"
+    );
+    assert_eq!(
+        extension.len(),
+        CG09_SERVING_EXTENSION_BYTES,
+        "serving extension length mismatch"
+    );
+    assert_eq!(
+        extension_digest, CG09_SERVING_EXTENSION_SHA256,
+        "serving extension digest mismatch"
+    );
+    assert_eq!(
+        transcript.len(),
+        CG09_EXTENDED_TRANSCRIPT_BYTES,
+        "extended transcript length mismatch"
+    );
+    assert_eq!(
+        digest, CG09_EXTENDED_TRANSCRIPT_SHA256,
+        "extended transcript digest mismatch"
+    );
     transcript
 }
 
@@ -934,6 +1571,17 @@ fn gradient_boosting_classifier_replay_in_process_and_fresh_processes() {
     println!("GB_BC_REPLAY_PARENT_META fixture_id={FIXTURE_ID}");
     println!("GB_BC_REPLAY_PARENT_META fixture_sha256={fixture_digest}");
     println!("GB_BC_REPLAY_PARENT_META fixture_bytes={}", fixture.len());
+    let training = build_canonical_transcript();
+    assert_eq!(training.len(), CG08_TRAINING_TRANSCRIPT_BYTES);
+    assert_eq!(hex(&sha256(&training)), CG08_TRAINING_TRANSCRIPT_SHA256);
+    println!(
+        "GB_BC_REPLAY_PARENT_META training_projection_bytes={}",
+        training.len()
+    );
+    println!(
+        "GB_BC_REPLAY_PARENT_META training_projection_sha256={}",
+        hex(&sha256(&training))
+    );
     let (parent_exe, parent_sha) = executable_metadata();
     println!("GB_BC_REPLAY_PARENT_META executable_path={parent_exe}");
     println!("GB_BC_REPLAY_PARENT_META executable_sha256={parent_sha}");
@@ -941,7 +1589,7 @@ fn gradient_boosting_classifier_replay_in_process_and_fresh_processes() {
     let mut transcripts = Vec::new();
     let mut digests = Vec::new();
     for repetition in 1..=3 {
-        let transcript = build_canonical_transcript();
+        let transcript = build_extended_transcript();
         let digest = hex(&sha256(&transcript));
         assert!(!transcript.is_empty());
         transcripts.push(transcript);
@@ -955,6 +1603,14 @@ fn gradient_boosting_classifier_replay_in_process_and_fresh_processes() {
     assert_eq!(transcripts[0], transcripts[2]);
     assert_eq!(digests[0], digests[1]);
     assert_eq!(digests[0], digests[2]);
+    let (extension_bytes, extension_sha) = serving_extension_metadata(&transcripts[0]);
+    assert_eq!(transcripts[0].len(), CG09_EXTENDED_TRANSCRIPT_BYTES);
+    assert_eq!(digests[0], CG09_EXTENDED_TRANSCRIPT_SHA256);
+    assert_eq!(extension_bytes, CG09_SERVING_EXTENSION_BYTES);
+    assert_eq!(extension_sha, CG09_SERVING_EXTENSION_SHA256);
+    println!("GB_BC_REPLAY_PARENT_META serving_extension_version={SERVING_EXTENSION_VERSION}");
+    println!("GB_BC_REPLAY_PARENT_META serving_extension_bytes={extension_bytes}");
+    println!("GB_BC_REPLAY_PARENT_META serving_extension_sha256={extension_sha}");
 
     for invocation in 1..=3 {
         let output = Command::new(&parent_exe)
@@ -1009,11 +1665,16 @@ fn replay_child_probe() {
         Ok("1"),
         "replay_child_probe requires SEQVEX_GB_REPLAY_CHILD=1"
     );
-    let first = build_canonical_transcript();
-    let second = build_canonical_transcript();
+    let first = build_extended_transcript();
+    let second = build_extended_transcript();
     assert_eq!(first, second);
     let fixture_digest = hex(&sha256(&fixture_bytes()));
     assert_eq!(fixture_digest, FIXTURE_SHA256);
+    assert!(first.len() > CG08_TRAINING_TRANSCRIPT_BYTES);
+    let training = &first[..CG08_TRAINING_TRANSCRIPT_BYTES];
+    let training_sha = hex(&sha256(training));
+    assert_eq!(training_sha, CG08_TRAINING_TRANSCRIPT_SHA256);
+    let (extension_bytes, extension_sha) = serving_extension_metadata(&first);
     let (path, exe_sha) = executable_metadata();
     let transcript_sha = hex(&sha256(&first));
     let mut output = String::new();
@@ -1025,6 +1686,21 @@ fn replay_child_probe() {
     output.push_str(&format!("GB_BC_REPLAY_META executable_sha256={exe_sha}\n"));
     output.push_str(&format!(
         "GB_BC_REPLAY_META transcript_sha256={transcript_sha}\n"
+    ));
+    output.push_str(&format!(
+        "GB_BC_REPLAY_META training_projection_bytes={CG08_TRAINING_TRANSCRIPT_BYTES}\n"
+    ));
+    output.push_str(&format!(
+        "GB_BC_REPLAY_META training_projection_sha256={training_sha}\n"
+    ));
+    output.push_str(&format!(
+        "GB_BC_REPLAY_META serving_extension_version={SERVING_EXTENSION_VERSION}\n"
+    ));
+    output.push_str(&format!(
+        "GB_BC_REPLAY_META serving_extension_bytes={extension_bytes}\n"
+    ));
+    output.push_str(&format!(
+        "GB_BC_REPLAY_META serving_extension_sha256={extension_sha}\n"
     ));
     output.push_str("GB_BC_REPLAY_META internal_repetitions=2\n");
     output.push_str("GB_BC_REPLAY_TRANSCRIPT_BEGIN\n");
@@ -1145,4 +1821,146 @@ fn replay_parser_rejects_executable_identity_mismatch() {
         ],
     );
     parse_child_output(&stdout);
+}
+
+fn frame_from_bytes(bytes: &[u8]) -> String {
+    let mut frame = String::from("GB_BC_REPLAY_TRANSCRIPT_BEGIN\n");
+    let hex_data = hex(bytes);
+    for chunk in hex_data.as_bytes().chunks(96) {
+        frame.push_str("GB_BC_REPLAY_HEX ");
+        frame.push_str(std::str::from_utf8(chunk).expect("ascii hex"));
+        frame.push('\n');
+    }
+    frame.push_str("GB_BC_REPLAY_TRANSCRIPT_END\n");
+    frame
+}
+
+fn synthetic_child_stdout_owned(frame: &str, metadata: &[(String, String)]) -> String {
+    let mut output = String::new();
+    output.push_str("running 1 test\n");
+    output.push_str("test models::trees::gradient_boosting::classifier::replay_tests::replay_child_probe ... ok\n");
+    output.push_str("test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n");
+    for (key, value) in metadata {
+        output.push_str(&format!("GB_BC_REPLAY_META {key}={value}\n"));
+    }
+    output.push_str(frame);
+    output
+}
+
+fn full_replay_metadata(transcript: &[u8]) -> Vec<(String, String)> {
+    let (path, exe_sha) = executable_metadata();
+    let training = &transcript[..transcript.len().min(CG08_TRAINING_TRANSCRIPT_BYTES)];
+    let (extension_bytes, extension_sha) = if transcript.len() >= CG08_TRAINING_TRANSCRIPT_BYTES {
+        let extension = &transcript[CG08_TRAINING_TRANSCRIPT_BYTES..];
+        (extension.len(), hex(&sha256(extension)))
+    } else {
+        (0, hex(&sha256(&[])))
+    };
+    vec![
+        ("fixture_id".to_string(), FIXTURE_ID.to_string()),
+        ("fixture_sha256".to_string(), FIXTURE_SHA256.to_string()),
+        ("transcript_sha256".to_string(), hex(&sha256(transcript))),
+        ("executable_path".to_string(), path),
+        ("executable_sha256".to_string(), exe_sha),
+        (
+            "training_projection_bytes".to_string(),
+            CG08_TRAINING_TRANSCRIPT_BYTES.to_string(),
+        ),
+        (
+            "training_projection_sha256".to_string(),
+            hex(&sha256(training)),
+        ),
+        (
+            "serving_extension_version".to_string(),
+            SERVING_EXTENSION_VERSION.to_string(),
+        ),
+        (
+            "serving_extension_bytes".to_string(),
+            extension_bytes.to_string(),
+        ),
+        ("serving_extension_sha256".to_string(), extension_sha),
+    ]
+}
+
+#[test]
+#[should_panic(expected = "missing serving extension payload")]
+fn replay_parser_rejects_stale_training_only_transcript() {
+    let training = build_canonical_transcript();
+    assert_eq!(training.len(), CG08_TRAINING_TRANSCRIPT_BYTES);
+    let frame = frame_from_bytes(&training);
+    let metadata = full_replay_metadata(&training);
+    let stdout = synthetic_child_stdout_owned(&frame, &metadata);
+    parse_child_output(&stdout);
+}
+
+#[test]
+#[should_panic(expected = "training projection digest mismatch")]
+fn replay_parser_rejects_training_projection_mismatch() {
+    let mut extended = build_extended_transcript();
+    extended[0] ^= 0xff;
+    let frame = frame_from_bytes(&extended);
+    let mut metadata = full_replay_metadata(&extended);
+    // Ensure the metadata's training projection field refers to the canonical
+    // constant, isolating the corrupted payload prefix as the failure.
+    for entry in &mut metadata {
+        if entry.0 == "training_projection_sha256" {
+            entry.1 = CG08_TRAINING_TRANSCRIPT_SHA256.to_string();
+        }
+    }
+    let stdout = synthetic_child_stdout_owned(&frame, &metadata);
+    parse_child_output(&stdout);
+}
+
+#[test]
+#[should_panic(expected = "missing serving extension identity")]
+fn replay_parser_rejects_missing_serving_extension_metadata() {
+    let extended = build_extended_transcript();
+    let frame = frame_from_bytes(&extended);
+    let (path, exe_sha) = executable_metadata();
+    let training = &extended[..CG08_TRAINING_TRANSCRIPT_BYTES];
+    let metadata = vec![
+        ("fixture_id".to_string(), FIXTURE_ID.to_string()),
+        ("fixture_sha256".to_string(), FIXTURE_SHA256.to_string()),
+        ("transcript_sha256".to_string(), hex(&sha256(&extended))),
+        ("executable_path".to_string(), path),
+        ("executable_sha256".to_string(), exe_sha),
+        (
+            "training_projection_bytes".to_string(),
+            CG08_TRAINING_TRANSCRIPT_BYTES.to_string(),
+        ),
+        (
+            "training_projection_sha256".to_string(),
+            hex(&sha256(training)),
+        ),
+    ];
+    let stdout = synthetic_child_stdout_owned(&frame, &metadata);
+    parse_child_output(&stdout);
+}
+
+#[test]
+#[should_panic(expected = "serving extension digest mismatch")]
+fn replay_parser_rejects_serving_extension_digest_mismatch() {
+    let extended = build_extended_transcript();
+    let frame = frame_from_bytes(&extended);
+    let mut metadata = full_replay_metadata(&extended);
+    for entry in &mut metadata {
+        if entry.0 == "serving_extension_sha256" {
+            entry.1 = "0".repeat(64);
+        }
+    }
+    let stdout = synthetic_child_stdout_owned(&frame, &metadata);
+    parse_child_output(&stdout);
+}
+#[test]
+fn extended_serving_transcript_is_frozen_and_preserves_training_projection() {
+    let training = build_canonical_transcript();
+    assert_eq!(training.len(), CG08_TRAINING_TRANSCRIPT_BYTES);
+    assert_eq!(hex(&sha256(&training)), CG08_TRAINING_TRANSCRIPT_SHA256);
+    let extended = build_extended_transcript();
+    assert_eq!(extended.len(), CG09_EXTENDED_TRANSCRIPT_BYTES);
+    assert_eq!(hex(&sha256(&extended)), CG09_EXTENDED_TRANSCRIPT_SHA256);
+    assert_eq!(&extended[..CG08_TRAINING_TRANSCRIPT_BYTES], &training[..]);
+    let (bytes, sha) = serving_extension_metadata(&extended);
+    assert_eq!(bytes, CG09_SERVING_EXTENSION_BYTES);
+    assert_eq!(sha, CG09_SERVING_EXTENSION_SHA256);
 }

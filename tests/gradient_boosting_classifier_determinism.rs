@@ -222,3 +222,102 @@ fn independent_fits_do_not_leak_hidden_state() {
         other.initial_score().to_bits()
     );
 }
+
+#[test]
+fn serving_outputs_are_deterministic_across_repeats_permutations_and_calls() {
+    use seqvex::foundation::observation::Observation;
+    use seqvex::foundation::state::StateModel;
+    use seqvex::models::trees::gradient_boosting::{
+        GradientBoostingClassifier, GradientBoostingClassifier64,
+    };
+
+    let features = literal64();
+    let labels = labels();
+    let baseline = fit_classifier_f64(&features, &labels, &[0, 1, 2, 3], &spec64(2)).unwrap();
+    let permuted = fit_classifier_f64(&features, &labels, &[3, 1, 2, 0], &spec64(2)).unwrap();
+    let batch: Vec<Observation<Vector64>> =
+        features.iter().cloned().map(Observation::new).collect();
+    let margins = baseline.predict_margin_batch(&batch, 16).unwrap();
+    let probabilities = baseline.predict_probability_batch(&batch, 16).unwrap();
+    let classes = baseline
+        .predict_class_batch(&batch, 16, GradientBoostingClassifier64::DEFAULT_THRESHOLD)
+        .unwrap();
+    for (index, row) in features.iter().enumerate() {
+        assert_eq!(
+            baseline.predict_margin(row).unwrap().to_bits(),
+            permuted.predict_margin(row).unwrap().to_bits()
+        );
+        assert_eq!(
+            baseline.predict_probability(row).unwrap().to_bits(),
+            probabilities[index].to_bits()
+        );
+        let repeated_probability = baseline.predict_probability(row).unwrap();
+        assert_eq!(
+            repeated_probability.to_bits(),
+            probabilities[index].to_bits()
+        );
+        assert_eq!(
+            margins[index].to_bits(),
+            baseline.predict_margin(row).unwrap().to_bits()
+        );
+        assert_eq!(
+            classes[index],
+            baseline
+                .predict_class(row, GradientBoostingClassifier64::DEFAULT_THRESHOLD)
+                .unwrap()
+        );
+        assert_eq!(
+            baseline
+                .update(&(-7.0_f64), &Observation::new(row.clone()))
+                .unwrap()
+                .to_bits(),
+            probabilities[index].to_bits()
+        );
+    }
+    assert_eq!(baseline.predict_margin_batch(&batch, 16).unwrap(), margins);
+    assert_eq!(
+        baseline.predict_probability_batch(&batch, 16).unwrap(),
+        probabilities
+    );
+    let split_left = baseline.predict_probability_batch(&batch[..2], 16).unwrap();
+    let split_right = baseline.predict_probability_batch(&batch[2..], 16).unwrap();
+    for index in 0..2 {
+        assert_eq!(split_left[index].to_bits(), probabilities[index].to_bits());
+        assert_eq!(
+            split_right[index].to_bits(),
+            probabilities[index + 2].to_bits()
+        );
+    }
+
+    let features32 = literal32();
+    let baseline32 = fit_classifier_f32(&features32, &labels, &[0, 1, 2, 3], &spec32(2)).unwrap();
+    let permuted32 = fit_classifier_f32(&features32, &labels, &[3, 1, 2, 0], &spec32(2)).unwrap();
+    let batch32: Vec<Observation<Vector>> =
+        features32.iter().cloned().map(Observation::new).collect();
+    let probabilities32 = baseline32.predict_probability_batch(&batch32, 16).unwrap();
+    for (index, row) in features32.iter().enumerate() {
+        assert_eq!(
+            baseline32.predict_probability(row).unwrap().to_bits(),
+            permuted32.predict_probability(row).unwrap().to_bits()
+        );
+        assert_eq!(
+            baseline32.predict_probability(row).unwrap().to_bits(),
+            probabilities32[index].to_bits()
+        );
+        assert_eq!(
+            baseline32
+                .update(&0.0_f32, &Observation::new(row.clone()))
+                .unwrap()
+                .to_bits(),
+            probabilities32[index].to_bits()
+        );
+        assert_eq!(
+            baseline32
+                .predict_class(row, GradientBoostingClassifier::DEFAULT_THRESHOLD)
+                .unwrap(),
+            baseline32
+                .predict_class_batch(&batch32, 16, GradientBoostingClassifier::DEFAULT_THRESHOLD)
+                .unwrap()[index]
+        );
+    }
+}

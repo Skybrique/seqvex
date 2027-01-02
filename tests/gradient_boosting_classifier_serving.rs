@@ -1109,3 +1109,185 @@ fn unbalanced_public_fit_profile_c_nonzero_initial_score_serving_sensitivity() {
     );
     assert_eq!(model, snapshot);
 }
+
+#[test]
+fn public_converted_profile_b_scalar_grouped_state_and_threshold_controls() {
+    let (_features, source) = unbalanced64();
+    let converted = source.to_serving_f32().unwrap();
+    assert_eq!(converted.initial_score().to_bits(), 0xbf8c_9f54);
+    assert_eq!(converted.feature_dimension(), 1);
+    assert_eq!(converted.rounds(), 1);
+    assert_eq!(converted.max_predictions(), source.max_predictions());
+
+    let left_margin = 0xbfe1_f4aa_u32;
+    let right_margin = 0x3f66_c158_u32;
+    let left_probability = 0x3e15_a336_u32;
+    let right_probability = 0x3f36_1378_u32;
+    let scalar_rows = [-1.5_f32, 0.0, 2.0, 2.25, 3.0, 5.5];
+    for value in scalar_rows {
+        let row = Vector::from_slice(&[value]);
+        let margin = converted.predict_margin(&row).unwrap();
+        let probability = converted.predict_probability(&row).unwrap();
+        if value <= 2.0 {
+            assert_eq!(margin.to_bits(), left_margin);
+            assert_eq!(probability.to_bits(), left_probability);
+            assert_eq!(converted.predict_class(&row, 0.5).unwrap(), 0);
+        } else {
+            assert_eq!(margin.to_bits(), right_margin);
+            assert_eq!(probability.to_bits(), right_probability);
+            assert_eq!(converted.predict_class(&row, 0.5).unwrap(), 1);
+        }
+    }
+
+    for (value, probability_bits, expected_above) in [
+        (0.0_f32, left_probability, 0u8),
+        (3.0_f32, right_probability, 0),
+    ] {
+        let row = Vector::from_slice(&[value]);
+        let probability = converted.predict_probability(&row).unwrap();
+        assert_eq!(probability.to_bits(), probability_bits);
+        assert_eq!(converted.predict_class(&row, probability).unwrap(), 1);
+        assert_eq!(
+            converted
+                .predict_class(&row, f32::from_bits(probability_bits - 1))
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            converted
+                .predict_class(&row, f32::from_bits(probability_bits + 1))
+                .unwrap(),
+            expected_above
+        );
+        assert_eq!(converted.predict_class(&row, 0.0).unwrap(), 1);
+        assert_eq!(converted.predict_class(&row, -0.0).unwrap(), 1);
+        assert_eq!(converted.predict_class(&row, 1.0).unwrap(), 0);
+    }
+
+    let nan_row = Vector::from_slice(&[f32::NAN]);
+    assert_eq!(
+        converted.predict_class(&nan_row, -0.25),
+        Err(GradientBoostingClassifierError::InvalidThreshold {
+            value: f64::from(-0.25_f32),
+        })
+    );
+    assert_eq!(
+        converted.predict_class(&nan_row, f32::from_bits(0x3f80_0001)),
+        Err(GradientBoostingClassifierError::InvalidThreshold {
+            value: f64::from(f32::from_bits(0x3f80_0001)),
+        })
+    );
+    let threshold_error = converted
+        .predict_class(&nan_row, f32::from_bits(0x7fc0_0000))
+        .unwrap_err();
+    assert!(matches!(
+        threshold_error,
+        GradientBoostingClassifierError::InvalidThreshold { value } if value.is_nan()
+    ));
+    assert_eq!(
+        converted.predict_class(&nan_row, 0.5),
+        Err(GradientBoostingClassifierError::NonFiniteInput { row: 0 })
+    );
+
+    let batch_inputs = [3.0_f32, 0.0, 2.0, 3.0, -1.5, 2.5];
+    let observations: Vec<Observation<Vector>> = batch_inputs
+        .iter()
+        .map(|&x| Observation::new(Vector::from_slice(&[x])))
+        .collect();
+    let margins = converted.predict_margin_batch(&observations, 8).unwrap();
+    let probabilities = converted
+        .predict_probability_batch(&observations, 8)
+        .unwrap();
+    let classes_025 = converted
+        .predict_class_batch(&observations, 8, 0.25)
+        .unwrap();
+    let classes_075 = converted
+        .predict_class_batch(&observations, 8, 0.75)
+        .unwrap();
+    for (index, &value) in batch_inputs.iter().enumerate() {
+        let row = Vector::from_slice(&[value]);
+        assert_eq!(
+            margins[index].to_bits(),
+            converted.predict_margin(&row).unwrap().to_bits()
+        );
+        assert_eq!(
+            probabilities[index].to_bits(),
+            converted.predict_probability(&row).unwrap().to_bits()
+        );
+        assert_eq!(
+            classes_025[index],
+            converted.predict_class(&row, 0.25).unwrap()
+        );
+        assert_eq!(
+            classes_075[index],
+            converted.predict_class(&row, 0.75).unwrap()
+        );
+    }
+
+    assert_eq!(
+        converted.predict_class_batch(&observations, 2, 0.5),
+        Err(GradientBoostingClassifierBatchPredictError {
+            evaluated_rows: 0,
+            row: None,
+            cause: GradientBoostingClassifierError::BatchTooLarge {
+                requested: 6,
+                limit: 2,
+                evaluated_rows: 0,
+            },
+        })
+    );
+    let bad_observations: Vec<Observation<Vector>> = vec![
+        Observation::new(Vector::from_slice(&[0.0])),
+        Observation::new(Vector::from_slice(&[1.0])),
+        Observation::new(Vector::from_slice(&[f32::NAN])),
+        Observation::new(Vector::from_slice(&[2.0])),
+    ];
+    let batch_failure = converted
+        .predict_margin_batch(&bad_observations, 8)
+        .unwrap_err();
+    assert_eq!(batch_failure.evaluated_rows, 2);
+    assert_eq!(batch_failure.row, Some(2));
+    assert_eq!(
+        batch_failure.cause,
+        GradientBoostingClassifierError::NonFiniteInput { row: 2 }
+    );
+    let threshold_batch_failure = converted
+        .predict_class_batch(&bad_observations, 8, f32::from_bits(0x7fc0_0000))
+        .unwrap_err();
+    assert_eq!(threshold_batch_failure.evaluated_rows, 0);
+    assert_eq!(threshold_batch_failure.row, None);
+    assert!(matches!(
+        threshold_batch_failure.cause,
+        GradientBoostingClassifierError::InvalidThreshold { value } if value.is_nan()
+    ));
+    let retry_probabilities = converted
+        .predict_probability_batch(&observations, 8)
+        .unwrap();
+    assert_eq!(retry_probabilities, probabilities);
+
+    let observation = Observation::new(Vector::from_slice(&[0.0]));
+    let scalar_probability = converted.predict_probability(observation.value()).unwrap();
+    for prior in [0.0_f32, 0.75, 1.0] {
+        let state = converted.update(&prior, &observation).unwrap();
+        assert_eq!(state.to_bits(), scalar_probability.to_bits());
+    }
+    let processed = process_one(&converted, &-3.5_f32, &observation).unwrap();
+    assert_eq!(processed.to_bits(), scalar_probability.to_bits());
+    let failed_observation = Observation::new(Vector::from_slice(&[f32::NAN]));
+    assert_eq!(
+        converted.update(&scalar_probability, &failed_observation),
+        Err(GradientBoostingClassifierError::NonFiniteInput { row: 0 })
+    );
+    assert_eq!(
+        converted
+            .update(&scalar_probability, &observation)
+            .unwrap()
+            .to_bits(),
+        scalar_probability.to_bits()
+    );
+
+    let snapshot = converted.clone();
+    let _ = converted.predict_probability(observation.value()).unwrap();
+    assert_eq!(converted, snapshot);
+    assert_eq!(converted.initial_score().to_bits(), 0xbf8c_9f54);
+}

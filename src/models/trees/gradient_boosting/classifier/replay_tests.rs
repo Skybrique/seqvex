@@ -17,7 +17,7 @@ use crate::models::trees::decision_tree::{
     DecisionTree, DecisionTree64, DecisionTreeNode, DecisionTreeNode64,
 };
 
-use super::super::error::{ServingField, ServingProfile};
+use super::super::error::{ConversionField, ServingField, ServingProfile};
 use super::build::{
     ClassifierCandidateTrace, ClassifierFeatureTrace, ClassifierLeafTrace, ClassifierNodeTrace,
 };
@@ -47,6 +47,14 @@ const CG09_SERVING_EXTENSION_BYTES: usize = 3377;
 const CG09_SERVING_EXTENSION_SHA256: &str =
     "953c88fb3daf80bf9ff4c2bd4b19604101b2752e434291a6866f93b93279b70a";
 const SERVING_EXTENSION_MAGIC: &[u8] = b"GB-BC-REPLAY-SERVING-EXTENSION\0";
+const CONVERSION_EXTENSION_VERSION: &str = "GB-BC-REPLAY-0.2-1-CONVERSION-1";
+const CONVERSION_EXTENSION_MAGIC: &[u8] = b"GB-BC-REPLAY-CONVERSION-EXTENSION\0";
+const CG10_CONVERSION_EXTENSION_BYTES: usize = 1808;
+const CG10_CONVERSION_EXTENSION_SHA256: &str =
+    "271183661abd5ebe717bed6c1aa8a1f295ce9ecf833256c07e023ea4959795c9";
+const CG10_CONVERSION_TRANSCRIPT_BYTES: usize = 15045;
+const CG10_CONVERSION_TRANSCRIPT_SHA256: &str =
+    "a33cf72fe4d8e1731102b016fafbb1574e384a767221b96becf2e3a67f6faef1";
 const SERVING_PROBE_ROWS: [[f64; 3]; 2] = [[0.5, 1.0, 2.0], [2.0, 0.5, 0.5]];
 
 const FEATURES: [[f64; 3]; 12] = [
@@ -1358,6 +1366,277 @@ fn build_serving_extension() -> Vec<u8> {
     out
 }
 
+fn conversion_field_tag(field: ConversionField) -> u8 {
+    match field {
+        ConversionField::InitialScore => 0,
+        ConversionField::Threshold => 1,
+        ConversionField::Leaf => 2,
+    }
+}
+
+fn encode_node_option(out: &mut Vec<u8>, node: Option<usize>) {
+    match node {
+        None => push_u8(out, 0),
+        Some(index) => {
+            push_u8(out, 1);
+            push_u64(out, index as u64);
+        }
+    }
+}
+
+fn encode_conversion_error(out: &mut Vec<u8>, error: &GradientBoostingClassifierError) {
+    match error {
+        GradientBoostingClassifierError::ConversionSourceNonFinite { round, node, field } => {
+            push_u8(out, 10);
+            push_u64(out, *round as u64);
+            encode_node_option(out, *node);
+            push_u8(out, conversion_field_tag(*field));
+        }
+        GradientBoostingClassifierError::ConversionOverflow { round, node, field } => {
+            push_u8(out, 11);
+            push_u64(out, *round as u64);
+            encode_node_option(out, *node);
+            push_u8(out, conversion_field_tag(*field));
+        }
+        GradientBoostingClassifierError::ConversionUnderflow { round, node, field } => {
+            push_u8(out, 12);
+            push_u64(out, *round as u64);
+            encode_node_option(out, *node);
+            push_u8(out, conversion_field_tag(*field));
+        }
+        other => panic!("unexpected conversion error: {other:?}"),
+    }
+}
+
+fn append_conversion_failure(
+    out: &mut Vec<u8>,
+    features: &[Vector64],
+    labels: &[u8],
+    expected: GradientBoostingClassifierError,
+) {
+    let spec = GradientBoostingClassifierSpec64::new(1, 1, 2, 1, 0.0, 0.0, 0.0, 0.5);
+    let eligible: Vec<usize> = (0..features.len()).collect();
+    let source =
+        fit_classifier_f64(features, labels, &eligible, &spec).expect("conversion failure source");
+    let before = model_digest64(&source);
+    let error = source
+        .to_serving_f32()
+        .expect_err("expected conversion failure");
+    assert_eq!(error, expected);
+    let after = model_digest64(&source);
+    assert_eq!(before, after);
+    out.extend_from_slice(&before);
+    encode_conversion_error(out, &error);
+    out.extend_from_slice(&after);
+}
+
+fn build_conversion_extension() -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(CONVERSION_EXTENSION_MAGIC);
+    push_bytes(&mut out, CONVERSION_EXTENSION_VERSION.as_bytes());
+    push_bytes(&mut out, FIXTURE_ID.as_bytes());
+    out.extend_from_slice(&sha256(&fixture_bytes()));
+
+    let features = features64();
+    let labels = LABELS.to_vec();
+    let eligible = eligible();
+    let spec = spec64(3);
+    let source =
+        fit_classifier_f64(&features, &labels, &eligible, &spec).expect("conversion replay source");
+    let source_before = model_digest64(&source);
+    out.extend_from_slice(&source_before);
+    let converted = source
+        .to_serving_f32()
+        .expect("checked conversion of replay source");
+    assert_eq!(converted.serving_profile(), ServingProfile::B);
+    push_u8(&mut out, 0);
+    push_u8(&mut out, encode_profile_tag(converted.serving_profile()));
+    push_u32(&mut out, converted.initial_score().to_bits());
+    push_u64(&mut out, converted.feature_dimension() as u64);
+    push_u64(&mut out, converted.rounds() as u64);
+    push_u64(&mut out, converted.max_predictions() as u64);
+    push_u64(&mut out, converted.retained_bytes() as u64);
+    for tree in converted.trees() {
+        encode_tree32(&mut out, tree);
+    }
+    let model_digest = model_digest32(&converted);
+    out.extend_from_slice(&model_digest);
+    let source_after = model_digest64(&source);
+    assert_eq!(source_after, source_before);
+    out.extend_from_slice(&source_after);
+
+    let rows = serving_probe_rows32();
+    push_u64(&mut out, rows.len() as u64);
+    for row in &rows {
+        push_u64(&mut out, row.len() as u64);
+        for value in row.as_slice() {
+            push_u32(&mut out, value.to_bits());
+        }
+        let margin = converted.predict_margin(row).unwrap();
+        let probability = converted.predict_probability(row).unwrap();
+        let default_class = converted
+            .predict_class(row, GradientBoostingClassifier::DEFAULT_THRESHOLD)
+            .unwrap();
+        push_u32(&mut out, margin.to_bits());
+        push_u32(&mut out, probability.to_bits());
+        push_u8(&mut out, default_class);
+        for threshold in [0.0_f32, 0.25, 0.5, 0.75, 1.0, -0.0] {
+            push_u8(&mut out, converted.predict_class(row, threshold).unwrap());
+        }
+        let bits = probability.to_bits();
+        let predecessor = if probability == 0.0 {
+            0.0_f32
+        } else {
+            f32::from_bits(bits - 1)
+        };
+        let successor = if probability == 1.0 {
+            1.0_f32
+        } else {
+            f32::from_bits(bits + 1)
+        };
+        push_u32(&mut out, predecessor.to_bits());
+        push_u32(&mut out, probability.to_bits());
+        push_u32(&mut out, successor.to_bits());
+        push_u8(&mut out, converted.predict_class(row, predecessor).unwrap());
+        push_u8(&mut out, converted.predict_class(row, probability).unwrap());
+        push_u8(&mut out, converted.predict_class(row, successor).unwrap());
+        let state0 = converted
+            .update(&0.0_f32, &Observation::new(row.clone()))
+            .unwrap();
+        let state1 = converted
+            .update(&0.75_f32, &Observation::new(row.clone()))
+            .unwrap();
+        let state2 = converted
+            .update(&f32::NAN, &Observation::new(row.clone()))
+            .unwrap();
+        assert_eq!(state0.to_bits(), probability.to_bits());
+        assert_eq!(state1.to_bits(), probability.to_bits());
+        assert_eq!(state2.to_bits(), probability.to_bits());
+        push_u32(&mut out, state0.to_bits());
+        push_u32(&mut out, state1.to_bits());
+    }
+
+    let batch: Vec<Observation<Vector>> = rows.iter().cloned().map(Observation::new).collect();
+    let grouped_margin = converted.predict_margin_batch(&batch, rows.len()).unwrap();
+    let grouped_probability = converted
+        .predict_probability_batch(&batch, rows.len())
+        .unwrap();
+    let grouped_class = converted
+        .predict_class_batch(
+            &batch,
+            rows.len(),
+            GradientBoostingClassifier::DEFAULT_THRESHOLD,
+        )
+        .unwrap();
+    push_u64(&mut out, grouped_margin.len() as u64);
+    for (index, row) in rows.iter().enumerate() {
+        assert_eq!(
+            grouped_margin[index].to_bits(),
+            converted.predict_margin(row).unwrap().to_bits()
+        );
+        assert_eq!(
+            grouped_probability[index].to_bits(),
+            converted.predict_probability(row).unwrap().to_bits()
+        );
+        assert_eq!(
+            grouped_class[index],
+            converted
+                .predict_class(row, GradientBoostingClassifier::DEFAULT_THRESHOLD)
+                .unwrap()
+        );
+        push_u32(&mut out, grouped_margin[index].to_bits());
+        push_u32(&mut out, grouped_probability[index].to_bits());
+        push_u8(&mut out, grouped_class[index]);
+    }
+
+    let overflow_features: Vec<Vector64> = [0.0_f64, 1.0e39, 2.0e39, 3.0e39]
+        .iter()
+        .map(|&x| Vector64::from_slice(&[x]))
+        .collect();
+    append_conversion_failure(
+        &mut out,
+        &overflow_features,
+        &[0u8, 0, 1, 1],
+        GradientBoostingClassifierError::ConversionOverflow {
+            round: 0,
+            node: Some(0),
+            field: ConversionField::Threshold,
+        },
+    );
+    let underflow_features: Vec<Vector64> = [0.0_f64, 1.0e-300, 1.0, 2.0]
+        .iter()
+        .map(|&x| Vector64::from_slice(&[x]))
+        .collect();
+    append_conversion_failure(
+        &mut out,
+        &underflow_features,
+        &[0u8, 0, 1, 1],
+        GradientBoostingClassifierError::ConversionUnderflow {
+            round: 0,
+            node: Some(0),
+            field: ConversionField::Threshold,
+        },
+    );
+
+    let invalid_threshold = converted
+        .predict_class(&rows[0], f32::from_bits(0x7fc0_0000))
+        .unwrap_err();
+    encode_classifier_error(&mut out, &invalid_threshold);
+    let dimension_error = converted
+        .predict_margin(&Vector::from_slice(&[0.0, 1.0]))
+        .unwrap_err();
+    encode_classifier_error(&mut out, &dimension_error);
+    let non_finite_error = converted
+        .predict_probability(&Vector::from_slice(&[0.0, f32::NAN, 0.0]))
+        .unwrap_err();
+    encode_classifier_error(&mut out, &non_finite_error);
+    let bad_batch: Vec<Observation<Vector>> = vec![
+        Observation::new(rows[0].clone()),
+        Observation::new(Vector::from_slice(&[0.0, f32::NAN, 0.0])),
+        Observation::new(rows[1].clone()),
+    ];
+    let batch_error = converted
+        .predict_margin_batch(&bad_batch, rows.len())
+        .unwrap_err();
+    encode_batch_error(&mut out, &batch_error);
+    let state_failure = converted
+        .update(
+            &0.5_f32,
+            &Observation::new(Vector::from_slice(&[0.0, f32::NAN, 0.0])),
+        )
+        .unwrap_err();
+    encode_classifier_error(&mut out, &state_failure);
+    let state_retry = converted
+        .update(&0.5_f32, &Observation::new(rows[0].clone()))
+        .unwrap();
+    push_u32(&mut out, state_retry.to_bits());
+
+    let retry = source
+        .to_serving_f32()
+        .expect("repeated conversion after failures");
+    let retry_digest = model_digest32(&retry);
+    assert_eq!(retry_digest, model_digest);
+    let retry_before = model_digest64(&source);
+    let retry_after = model_digest64(&source);
+    assert_eq!(retry_before, source_before);
+    assert_eq!(retry_after, source_before);
+    push_u8(&mut out, 0);
+    out.extend_from_slice(&retry_digest);
+    out.extend_from_slice(&retry_before);
+    out.extend_from_slice(&retry_after);
+    out
+}
+
+fn build_conversion_transcript() -> Vec<u8> {
+    let extended = build_extended_transcript();
+    assert_eq!(extended.len(), CG09_EXTENDED_TRANSCRIPT_BYTES);
+    assert_eq!(hex(&sha256(&extended)), CG09_EXTENDED_TRANSCRIPT_SHA256);
+    let extension = build_conversion_extension();
+    let mut out = extended;
+    out.extend_from_slice(&extension);
+    out
+}
+
 fn build_extended_transcript() -> Vec<u8> {
     let training = build_canonical_transcript();
     assert_eq!(training.len(), CG08_TRAINING_TRANSCRIPT_BYTES);
@@ -1369,8 +1648,14 @@ fn build_extended_transcript() -> Vec<u8> {
 }
 
 fn serving_extension_metadata(transcript: &[u8]) -> (usize, String) {
-    assert!(transcript.len() > CG08_TRAINING_TRANSCRIPT_BYTES);
-    let extension = &transcript[CG08_TRAINING_TRANSCRIPT_BYTES..];
+    assert!(transcript.len() >= CG09_EXTENDED_TRANSCRIPT_BYTES);
+    let extension = &transcript[CG08_TRAINING_TRANSCRIPT_BYTES..CG09_EXTENDED_TRANSCRIPT_BYTES];
+    (extension.len(), hex(&sha256(extension)))
+}
+
+fn conversion_extension_metadata(transcript: &[u8]) -> (usize, String) {
+    assert!(transcript.len() >= CG09_EXTENDED_TRANSCRIPT_BYTES);
+    let extension = &transcript[CG09_EXTENDED_TRANSCRIPT_BYTES..];
     (extension.len(), hex(&sha256(extension)))
 }
 
@@ -1378,6 +1663,226 @@ fn executable_metadata() -> (String, String) {
     let path = env::current_exe().expect("current executable");
     let bytes = std::fs::read(&path).expect("read current executable");
     (path.display().to_string(), hex(&sha256(&bytes)))
+}
+
+struct ReplayCursor<'a> {
+    bytes: &'a [u8],
+    offset: usize,
+}
+
+impl<'a> ReplayCursor<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, offset: 0 }
+    }
+
+    fn take(&mut self, count: usize, what: &str) -> &'a [u8] {
+        let end = self.offset.saturating_add(count);
+        assert!(
+            end <= self.bytes.len(),
+            "truncated conversion extension while reading {what}"
+        );
+        let slice = &self.bytes[self.offset..end];
+        self.offset = end;
+        slice
+    }
+
+    fn u8(&mut self, what: &str) -> u8 {
+        self.take(1, what)[0]
+    }
+
+    fn u32(&mut self, what: &str) -> u32 {
+        u32::from_le_bytes(self.take(4, what).try_into().unwrap())
+    }
+
+    fn u64(&mut self, what: &str) -> u64 {
+        u64::from_le_bytes(self.take(8, what).try_into().unwrap())
+    }
+
+    fn bytes(&mut self, what: &str) -> &'a [u8] {
+        let count = self.u32(what) as usize;
+        self.take(count, what)
+    }
+
+    fn remaining(&self) -> usize {
+        self.bytes.len() - self.offset
+    }
+}
+
+fn parse_conversion_extension(extension: &[u8]) {
+    let mut cursor = ReplayCursor::new(extension);
+    let magic = cursor.take(CONVERSION_EXTENSION_MAGIC.len(), "magic");
+    assert_eq!(
+        magic, CONVERSION_EXTENSION_MAGIC,
+        "invalid conversion extension framing"
+    );
+    let version = cursor.bytes("version");
+    assert_eq!(
+        version,
+        CONVERSION_EXTENSION_VERSION.as_bytes(),
+        "invalid conversion extension version"
+    );
+    let fixture_id = cursor.bytes("fixture id");
+    assert_eq!(
+        fixture_id,
+        FIXTURE_ID.as_bytes(),
+        "invalid conversion extension fixture"
+    );
+    let fixture_digest = cursor.take(32, "fixture digest");
+    assert_eq!(
+        hex(fixture_digest),
+        FIXTURE_SHA256,
+        "invalid conversion extension fixture digest"
+    );
+    let source_before = cursor.take(32, "source before digest");
+    let status = cursor.u8("status");
+    assert_eq!(status, 0, "invalid conversion success status");
+    let profile_tag = cursor.u8("profile tag");
+    assert_eq!(profile_tag, 1, "invalid converted profile tag");
+    let _initial_score = cursor.u32("initial score");
+    let _feature_dimension = cursor.u64("feature dimension");
+    let rounds = cursor.u64("rounds");
+    let _max_predictions = cursor.u64("max predictions");
+    let _retained_bytes = cursor.u64("retained bytes");
+    for _round in 0..rounds {
+        let _tree_dimension = cursor.u64("tree feature dimension");
+        let node_count = cursor.u64("tree node count");
+        assert!(node_count > 0, "empty converted tree");
+        for _node in 0..node_count {
+            let tag = cursor.u8("node tag");
+            match tag {
+                0 => {
+                    let _feature_index = cursor.u64("feature index");
+                    let _threshold = cursor.u32("threshold");
+                    let _left = cursor.u64("left");
+                    let _right = cursor.u64("right");
+                }
+                1 => {
+                    let _leaf = cursor.u32("leaf");
+                }
+                other => panic!("unexpected conversion node tag {other}"),
+            }
+        }
+    }
+    let model_digest = cursor.take(32, "converted model digest");
+    assert!(
+        model_digest.iter().any(|byte| *byte != 0),
+        "empty converted model digest"
+    );
+    let source_after = cursor.take(32, "source after digest");
+    assert_eq!(
+        source_after, source_before,
+        "conversion mutated source model"
+    );
+    let rows = cursor.u64("row count");
+    assert_eq!(
+        rows as usize,
+        FEATURES.len() + SERVING_PROBE_ROWS.len(),
+        "missing conversion observations"
+    );
+    for _ in 0..rows {
+        let feature_count = cursor.u64("row feature count");
+        assert!(feature_count > 0, "missing conversion observation features");
+        for _ in 0..feature_count {
+            let _feature = cursor.u32("feature bits");
+        }
+        let _margin = cursor.u32("margin");
+        let probability = cursor.u32("probability");
+        let _default_class = cursor.u8("default class");
+        for _ in 0..6 {
+            let _threshold_class = cursor.u8("threshold class");
+        }
+        let _predecessor = cursor.u32("predecessor");
+        let equality_probability = cursor.u32("equality probability");
+        let _successor = cursor.u32("successor");
+        assert_eq!(
+            equality_probability, probability,
+            "equality control mismatch"
+        );
+        for _ in 0..3 {
+            let _boundary_class = cursor.u8("boundary class");
+        }
+        let state0 = cursor.u32("state0");
+        let state1 = cursor.u32("state1");
+        assert_eq!(state0, probability, "state0 mismatch");
+        assert_eq!(state1, probability, "state1 mismatch");
+    }
+    let grouped = cursor.u64("grouped length");
+    assert_eq!(grouped, rows, "missing grouped conversion observations");
+    for _ in 0..grouped {
+        let _grouped_margin = cursor.u32("grouped margin");
+        let _grouped_probability = cursor.u32("grouped probability");
+        let _grouped_class = cursor.u8("grouped class");
+    }
+    for expected_tag in [11u8, 12u8] {
+        let before = cursor.take(32, "failure source before");
+        let tag = cursor.u8("conversion failure tag");
+        assert_eq!(tag, expected_tag, "unexpected conversion failure identity");
+        let round = cursor.u64("failure round");
+        assert_eq!(round, 0, "unexpected conversion failure round");
+        let node_flag = cursor.u8("failure node option");
+        assert_eq!(node_flag, 1, "missing conversion failure node");
+        let node = cursor.u64("failure node");
+        assert_eq!(node, 0, "unexpected conversion failure node");
+        let field = cursor.u8("failure field");
+        assert_eq!(
+            field,
+            conversion_field_tag(ConversionField::Threshold),
+            "unexpected conversion failure field"
+        );
+        let after = cursor.take(32, "failure source after");
+        assert_eq!(before, after, "failed conversion mutated source model");
+    }
+    let invalid_threshold_tag = cursor.u8("invalid threshold error tag");
+    assert_eq!(
+        invalid_threshold_tag, 6,
+        "missing invalid threshold observation"
+    );
+    let invalid_threshold_nan = cursor.u8("invalid threshold nan flag");
+    assert_eq!(
+        invalid_threshold_nan, 0,
+        "unexpected invalid threshold value"
+    );
+    let dimension_tag = cursor.u8("dimension error tag");
+    assert_eq!(dimension_tag, 1, "missing dimension error observation");
+    let dimension_expected = cursor.u64("dimension expected");
+    assert_eq!(dimension_expected, 3, "unexpected dimension expected value");
+    let dimension_actual = cursor.u64("dimension actual");
+    assert_eq!(dimension_actual, 2, "unexpected dimension actual value");
+    let non_finite_tag = cursor.u8("non finite error tag");
+    assert_eq!(non_finite_tag, 2, "missing non-finite error observation");
+    let non_finite_row = cursor.u64("non finite row");
+    assert_eq!(non_finite_row, 0, "unexpected non-finite row");
+    let batch_evaluated = cursor.u64("batch evaluated rows");
+    assert_eq!(batch_evaluated, 1, "unexpected batch evaluated rows");
+    let batch_row_flag = cursor.u8("batch row option");
+    assert_eq!(batch_row_flag, 1, "missing batch row option");
+    let batch_row = cursor.u64("batch row");
+    assert_eq!(batch_row, 1, "unexpected batch row");
+    let batch_cause_tag = cursor.u8("batch cause tag");
+    assert_eq!(batch_cause_tag, 2, "unexpected batch cause");
+    let batch_cause_row = cursor.u64("batch cause row");
+    assert_eq!(batch_cause_row, 1, "unexpected batch cause row");
+    let state_failure_tag = cursor.u8("state failure tag");
+    assert_eq!(state_failure_tag, 2, "missing state failure observation");
+    let state_failure_row = cursor.u64("state failure row");
+    assert_eq!(state_failure_row, 0, "unexpected state failure row");
+    let _state_retry = cursor.u32("state retry probability");
+    let retry_status = cursor.u8("retry status");
+    assert_eq!(retry_status, 0, "invalid repeated conversion status");
+    let retry_model = cursor.take(32, "retry model digest");
+    assert_eq!(
+        retry_model, model_digest,
+        "repeated conversion identity mismatch"
+    );
+    let retry_before = cursor.take(32, "retry source before");
+    assert_eq!(retry_before, source_before, "retry source before mismatch");
+    let retry_after = cursor.take(32, "retry source after");
+    assert_eq!(retry_after, source_before, "retry source after mismatch");
+    assert_eq!(
+        cursor.remaining(),
+        0,
+        "unexpected trailing bytes in conversion extension"
+    );
 }
 
 fn parse_child_output(stdout: &str) -> Vec<u8> {
@@ -1444,6 +1949,9 @@ fn parse_child_output(stdout: &str) -> Vec<u8> {
     let mut serving_version = None;
     let mut serving_bytes = None;
     let mut serving_sha = None;
+    let mut conversion_version = None;
+    let mut conversion_bytes = None;
+    let mut conversion_sha = None;
     for entry in metadata {
         if let Some(value) = entry.strip_prefix("fixture_id=") {
             fixture_id = Some(value.to_string());
@@ -1465,6 +1973,12 @@ fn parse_child_output(stdout: &str) -> Vec<u8> {
             serving_bytes = Some(value.to_string());
         } else if let Some(value) = entry.strip_prefix("serving_extension_sha256=") {
             serving_sha = Some(value.to_string());
+        } else if let Some(value) = entry.strip_prefix("conversion_extension_version=") {
+            conversion_version = Some(value.to_string());
+        } else if let Some(value) = entry.strip_prefix("conversion_extension_bytes=") {
+            conversion_bytes = Some(value.to_string());
+        } else if let Some(value) = entry.strip_prefix("conversion_extension_sha256=") {
+            conversion_sha = Some(value.to_string());
         }
     }
     assert_eq!(fixture_id.as_deref(), Some(FIXTURE_ID));
@@ -1486,7 +2000,7 @@ fn parse_child_output(stdout: &str) -> Vec<u8> {
         "missing training projection identity"
     );
     assert!(
-        transcript.len() > CG08_TRAINING_TRANSCRIPT_BYTES,
+        transcript.len() >= CG09_EXTENDED_TRANSCRIPT_BYTES,
         "missing serving extension payload"
     );
     let training = &transcript[..CG08_TRAINING_TRANSCRIPT_BYTES];
@@ -1495,7 +2009,7 @@ fn parse_child_output(stdout: &str) -> Vec<u8> {
         CG08_TRAINING_TRANSCRIPT_SHA256,
         "training projection digest mismatch"
     );
-    let extension = &transcript[CG08_TRAINING_TRANSCRIPT_BYTES..];
+    let extension = &transcript[CG08_TRAINING_TRANSCRIPT_BYTES..CG09_EXTENDED_TRANSCRIPT_BYTES];
     assert!(
         extension.starts_with(SERVING_EXTENSION_MAGIC),
         "invalid serving extension framing"
@@ -1540,14 +2054,56 @@ fn parse_child_output(stdout: &str) -> Vec<u8> {
         "serving extension digest mismatch"
     );
     assert_eq!(
+        extension_digest, CG09_SERVING_EXTENSION_SHA256,
+        "serving extension digest mismatch"
+    );
+    assert_eq!(
+        hex(&sha256(&transcript[..CG09_EXTENDED_TRANSCRIPT_BYTES])),
+        CG09_EXTENDED_TRANSCRIPT_SHA256,
+        "CG09 extended projection digest mismatch"
+    );
+    assert!(
+        transcript.len() > CG09_EXTENDED_TRANSCRIPT_BYTES,
+        "missing conversion extension payload"
+    );
+    let conversion_extension = &transcript[CG09_EXTENDED_TRANSCRIPT_BYTES..];
+    assert_eq!(
+        conversion_version.as_deref(),
+        Some(CONVERSION_EXTENSION_VERSION),
+        "missing conversion extension identity"
+    );
+    assert_eq!(
+        conversion_bytes
+            .as_deref()
+            .and_then(|value| value.parse::<usize>().ok()),
+        Some(conversion_extension.len()),
+        "conversion extension length mismatch"
+    );
+    let conversion_digest = hex(&sha256(conversion_extension));
+    assert_eq!(
+        conversion_sha.as_deref(),
+        Some(conversion_digest.as_str()),
+        "conversion extension digest mismatch"
+    );
+    assert_eq!(
+        conversion_extension.len(),
+        CG10_CONVERSION_EXTENSION_BYTES,
+        "conversion extension length mismatch"
+    );
+    assert_eq!(
+        conversion_digest, CG10_CONVERSION_EXTENSION_SHA256,
+        "conversion extension digest mismatch"
+    );
+    assert_eq!(
         transcript.len(),
-        CG09_EXTENDED_TRANSCRIPT_BYTES,
+        CG10_CONVERSION_TRANSCRIPT_BYTES,
         "extended transcript length mismatch"
     );
     assert_eq!(
-        digest, CG09_EXTENDED_TRANSCRIPT_SHA256,
+        digest, CG10_CONVERSION_TRANSCRIPT_SHA256,
         "extended transcript digest mismatch"
     );
+    parse_conversion_extension(conversion_extension);
     transcript
 }
 
@@ -1589,7 +2145,7 @@ fn gradient_boosting_classifier_replay_in_process_and_fresh_processes() {
     let mut transcripts = Vec::new();
     let mut digests = Vec::new();
     for repetition in 1..=3 {
-        let transcript = build_extended_transcript();
+        let transcript = build_conversion_transcript();
         let digest = hex(&sha256(&transcript));
         assert!(!transcript.is_empty());
         transcripts.push(transcript);
@@ -1604,13 +2160,21 @@ fn gradient_boosting_classifier_replay_in_process_and_fresh_processes() {
     assert_eq!(digests[0], digests[1]);
     assert_eq!(digests[0], digests[2]);
     let (extension_bytes, extension_sha) = serving_extension_metadata(&transcripts[0]);
-    assert_eq!(transcripts[0].len(), CG09_EXTENDED_TRANSCRIPT_BYTES);
-    assert_eq!(digests[0], CG09_EXTENDED_TRANSCRIPT_SHA256);
+    assert_eq!(transcripts[0].len(), CG10_CONVERSION_TRANSCRIPT_BYTES);
+    assert_eq!(digests[0], CG10_CONVERSION_TRANSCRIPT_SHA256);
     assert_eq!(extension_bytes, CG09_SERVING_EXTENSION_BYTES);
     assert_eq!(extension_sha, CG09_SERVING_EXTENSION_SHA256);
+    let (conversion_bytes, conversion_sha) = conversion_extension_metadata(&transcripts[0]);
+    assert_eq!(conversion_bytes, CG10_CONVERSION_EXTENSION_BYTES);
+    assert_eq!(conversion_sha, CG10_CONVERSION_EXTENSION_SHA256);
     println!("GB_BC_REPLAY_PARENT_META serving_extension_version={SERVING_EXTENSION_VERSION}");
     println!("GB_BC_REPLAY_PARENT_META serving_extension_bytes={extension_bytes}");
     println!("GB_BC_REPLAY_PARENT_META serving_extension_sha256={extension_sha}");
+    println!(
+        "GB_BC_REPLAY_PARENT_META conversion_extension_version={CONVERSION_EXTENSION_VERSION}"
+    );
+    println!("GB_BC_REPLAY_PARENT_META conversion_extension_bytes={conversion_bytes}");
+    println!("GB_BC_REPLAY_PARENT_META conversion_extension_sha256={conversion_sha}");
 
     for invocation in 1..=3 {
         let output = Command::new(&parent_exe)
@@ -1665,9 +2229,15 @@ fn replay_child_probe() {
         Ok("1"),
         "replay_child_probe requires SEQVEX_GB_REPLAY_CHILD=1"
     );
-    let first = build_extended_transcript();
-    let second = build_extended_transcript();
+    let first = build_conversion_transcript();
+    let second = build_conversion_transcript();
     assert_eq!(first, second);
+    assert_eq!(first.len(), CG10_CONVERSION_TRANSCRIPT_BYTES);
+    assert_eq!(hex(&sha256(&first)), CG10_CONVERSION_TRANSCRIPT_SHA256);
+    assert_eq!(
+        hex(&sha256(&first[..CG09_EXTENDED_TRANSCRIPT_BYTES])),
+        CG09_EXTENDED_TRANSCRIPT_SHA256
+    );
     let fixture_digest = hex(&sha256(&fixture_bytes()));
     assert_eq!(fixture_digest, FIXTURE_SHA256);
     assert!(first.len() > CG08_TRAINING_TRANSCRIPT_BYTES);
@@ -1675,6 +2245,9 @@ fn replay_child_probe() {
     let training_sha = hex(&sha256(training));
     assert_eq!(training_sha, CG08_TRAINING_TRANSCRIPT_SHA256);
     let (extension_bytes, extension_sha) = serving_extension_metadata(&first);
+    let (conversion_bytes, conversion_sha) = conversion_extension_metadata(&first);
+    assert_eq!(conversion_bytes, CG10_CONVERSION_EXTENSION_BYTES);
+    assert_eq!(conversion_sha, CG10_CONVERSION_EXTENSION_SHA256);
     let (path, exe_sha) = executable_metadata();
     let transcript_sha = hex(&sha256(&first));
     let mut output = String::new();
@@ -1701,6 +2274,15 @@ fn replay_child_probe() {
     ));
     output.push_str(&format!(
         "GB_BC_REPLAY_META serving_extension_sha256={extension_sha}\n"
+    ));
+    output.push_str(&format!(
+        "GB_BC_REPLAY_META conversion_extension_version={CONVERSION_EXTENSION_VERSION}\n"
+    ));
+    output.push_str(&format!(
+        "GB_BC_REPLAY_META conversion_extension_bytes={conversion_bytes}\n"
+    ));
+    output.push_str(&format!(
+        "GB_BC_REPLAY_META conversion_extension_sha256={conversion_sha}\n"
     ));
     output.push_str("GB_BC_REPLAY_META internal_repetitions=2\n");
     output.push_str("GB_BC_REPLAY_TRANSCRIPT_BEGIN\n");
@@ -1850,11 +2432,16 @@ fn synthetic_child_stdout_owned(frame: &str, metadata: &[(String, String)]) -> S
 fn full_replay_metadata(transcript: &[u8]) -> Vec<(String, String)> {
     let (path, exe_sha) = executable_metadata();
     let training = &transcript[..transcript.len().min(CG08_TRAINING_TRANSCRIPT_BYTES)];
-    let (extension_bytes, extension_sha) = if transcript.len() >= CG08_TRAINING_TRANSCRIPT_BYTES {
-        let extension = &transcript[CG08_TRAINING_TRANSCRIPT_BYTES..];
-        (extension.len(), hex(&sha256(extension)))
+    let extension = if transcript.len() > CG08_TRAINING_TRANSCRIPT_BYTES {
+        let end = transcript.len().min(CG09_EXTENDED_TRANSCRIPT_BYTES);
+        &transcript[CG08_TRAINING_TRANSCRIPT_BYTES..end]
     } else {
-        (0, hex(&sha256(&[])))
+        &transcript[..0]
+    };
+    let conversion = if transcript.len() > CG09_EXTENDED_TRANSCRIPT_BYTES {
+        &transcript[CG09_EXTENDED_TRANSCRIPT_BYTES..]
+    } else {
+        &transcript[..0]
     };
     vec![
         ("fixture_id".to_string(), FIXTURE_ID.to_string()),
@@ -1876,9 +2463,24 @@ fn full_replay_metadata(transcript: &[u8]) -> Vec<(String, String)> {
         ),
         (
             "serving_extension_bytes".to_string(),
-            extension_bytes.to_string(),
+            extension.len().to_string(),
         ),
-        ("serving_extension_sha256".to_string(), extension_sha),
+        (
+            "serving_extension_sha256".to_string(),
+            hex(&sha256(extension)),
+        ),
+        (
+            "conversion_extension_version".to_string(),
+            CONVERSION_EXTENSION_VERSION.to_string(),
+        ),
+        (
+            "conversion_extension_bytes".to_string(),
+            conversion.len().to_string(),
+        ),
+        (
+            "conversion_extension_sha256".to_string(),
+            hex(&sha256(conversion)),
+        ),
     ]
 }
 
@@ -1963,4 +2565,191 @@ fn extended_serving_transcript_is_frozen_and_preserves_training_projection() {
     let (bytes, sha) = serving_extension_metadata(&extended);
     assert_eq!(bytes, CG09_SERVING_EXTENSION_BYTES);
     assert_eq!(sha, CG09_SERVING_EXTENSION_SHA256);
+}
+
+#[test]
+fn conversion_transcript_preserves_cg09_projections_and_is_frozen() {
+    let training = build_canonical_transcript();
+    assert_eq!(training.len(), CG08_TRAINING_TRANSCRIPT_BYTES);
+    assert_eq!(hex(&sha256(&training)), CG08_TRAINING_TRANSCRIPT_SHA256);
+    let extended = build_extended_transcript();
+    assert_eq!(extended.len(), CG09_EXTENDED_TRANSCRIPT_BYTES);
+    assert_eq!(hex(&sha256(&extended)), CG09_EXTENDED_TRANSCRIPT_SHA256);
+    let extension = build_conversion_extension();
+    let extended_again = build_conversion_transcript();
+    assert_eq!(extended_again.len(), CG10_CONVERSION_TRANSCRIPT_BYTES);
+    assert_eq!(
+        hex(&sha256(&extended_again)),
+        CG10_CONVERSION_TRANSCRIPT_SHA256
+    );
+    assert_eq!(
+        &extended_again[..CG09_EXTENDED_TRANSCRIPT_BYTES],
+        &extended[..]
+    );
+    let conversion = &extended_again[CG09_EXTENDED_TRANSCRIPT_BYTES..];
+    assert_eq!(conversion, extension.as_slice());
+    assert_eq!(extension.len(), CG10_CONVERSION_EXTENSION_BYTES);
+    assert_eq!(hex(&sha256(&extension)), CG10_CONVERSION_EXTENSION_SHA256);
+    assert!(extension.starts_with(CONVERSION_EXTENSION_MAGIC));
+    parse_conversion_extension(&extension);
+    let (serving_bytes, serving_sha) = serving_extension_metadata(&extended_again);
+    assert_eq!(serving_bytes, CG09_SERVING_EXTENSION_BYTES);
+    assert_eq!(serving_sha, CG09_SERVING_EXTENSION_SHA256);
+    let (conversion_bytes, conversion_sha) = conversion_extension_metadata(&extended_again);
+    assert_eq!(conversion_bytes, CG10_CONVERSION_EXTENSION_BYTES);
+    assert_eq!(conversion_sha, CG10_CONVERSION_EXTENSION_SHA256);
+}
+
+#[test]
+#[should_panic(expected = "child test result must be exactly one passing test")]
+fn replay_parser_rejects_failed_child_result() {
+    let transcript = build_conversion_transcript();
+    let frame = frame_from_bytes(&transcript);
+    let metadata = full_replay_metadata(&transcript);
+    let stdout = synthetic_child_stdout_owned(&frame, &metadata)
+        .replace(
+            "test result: ok. 1 passed; 0 failed; 0 ignored;",
+            "test result: FAILED. 0 passed; 1 failed; 0 ignored;",
+        )
+        .replace("replay_child_probe ... ok", "replay_child_probe ... FAILED");
+    parse_child_output(&stdout);
+}
+
+#[test]
+#[should_panic(expected = "missing conversion extension payload")]
+fn replay_parser_rejects_stale_cg09_only_transcript() {
+    let extended = build_extended_transcript();
+    let frame = frame_from_bytes(&extended);
+    let metadata = full_replay_metadata(&extended);
+    let stdout = synthetic_child_stdout_owned(&frame, &metadata);
+    parse_child_output(&stdout);
+}
+
+#[test]
+#[should_panic(expected = "invalid conversion extension version")]
+fn conversion_parser_rejects_wrong_conversion_extension_version() {
+    let mut extension = build_conversion_extension();
+    let needle = CONVERSION_EXTENSION_VERSION.as_bytes();
+    let position = extension
+        .windows(needle.len())
+        .position(|window| window == needle)
+        .expect("version bytes");
+    let last = position + needle.len() - 1;
+    assert_eq!(extension[last], b'1');
+    extension[last] = b'2';
+    parse_conversion_extension(&extension);
+}
+
+#[test]
+#[should_panic(expected = "conversion extension length mismatch")]
+fn replay_parser_rejects_conversion_extension_declared_length_mismatch() {
+    let transcript = build_conversion_transcript();
+    let frame = frame_from_bytes(&transcript);
+    let mut metadata = full_replay_metadata(&transcript);
+    for entry in &mut metadata {
+        if entry.0 == "conversion_extension_bytes" {
+            entry.1 = (CG10_CONVERSION_EXTENSION_BYTES + 1).to_string();
+        }
+    }
+    let stdout = synthetic_child_stdout_owned(&frame, &metadata);
+    parse_child_output(&stdout);
+}
+
+#[test]
+#[should_panic(expected = "conversion extension digest mismatch")]
+fn replay_parser_rejects_conversion_extension_digest_mismatch() {
+    let transcript = build_conversion_transcript();
+    let frame = frame_from_bytes(&transcript);
+    let mut metadata = full_replay_metadata(&transcript);
+    for entry in &mut metadata {
+        if entry.0 == "conversion_extension_sha256" {
+            entry.1 = "0".repeat(64);
+        }
+    }
+    let stdout = synthetic_child_stdout_owned(&frame, &metadata);
+    parse_child_output(&stdout);
+}
+
+#[test]
+#[should_panic(expected = "conversion extension length mismatch")]
+fn replay_parser_rejects_truncated_conversion_extension_payload() {
+    let mut transcript = build_conversion_transcript();
+    transcript.pop();
+    let frame = frame_from_bytes(&transcript);
+    let metadata = full_replay_metadata(&transcript);
+    let stdout = synthetic_child_stdout_owned(&frame, &metadata);
+    parse_child_output(&stdout);
+}
+
+#[test]
+#[should_panic(expected = "truncated conversion extension")]
+fn conversion_parser_rejects_truncated_payload() {
+    let extension = build_conversion_extension();
+    parse_conversion_extension(&extension[..extension.len() - 5]);
+}
+
+#[test]
+#[should_panic(expected = "unexpected trailing bytes in conversion extension")]
+fn conversion_parser_rejects_trailing_bytes() {
+    let mut extension = build_conversion_extension();
+    extension.push(0);
+    parse_conversion_extension(&extension);
+}
+
+fn conversion_rows_length_offset(extension: &[u8]) -> usize {
+    let mut cursor = ReplayCursor::new(extension);
+    cursor.take(CONVERSION_EXTENSION_MAGIC.len(), "magic");
+    cursor.bytes("version");
+    cursor.bytes("fixture id");
+    cursor.take(32, "fixture digest");
+    cursor.take(32, "source before");
+    cursor.u8("status");
+    cursor.u8("profile");
+    cursor.u32("initial");
+    cursor.u64("dimension");
+    let rounds = cursor.u64("rounds");
+    cursor.u64("max predictions");
+    cursor.u64("retained");
+    for _ in 0..rounds {
+        cursor.u64("tree dimension");
+        let node_count = cursor.u64("node count");
+        for _ in 0..node_count {
+            let tag = cursor.u8("node tag");
+            if tag == 0 {
+                cursor.u64("feature");
+                cursor.u32("threshold");
+                cursor.u64("left");
+                cursor.u64("right");
+            } else {
+                cursor.u32("leaf");
+            }
+        }
+    }
+    cursor.take(32, "model digest");
+    cursor.take(32, "source after");
+    cursor.offset
+}
+
+#[test]
+#[should_panic(expected = "missing conversion observations")]
+fn conversion_parser_rejects_missing_mandatory_conversion_observations() {
+    let mut extension = build_conversion_extension();
+    let offset = conversion_rows_length_offset(&extension);
+    extension[offset..offset + 8].copy_from_slice(&0u64.to_le_bytes());
+    parse_conversion_extension(&extension);
+}
+
+#[test]
+#[should_panic(expected = "assertion `left == right` failed")]
+fn replay_parser_rejects_incorrect_transcript_digest() {
+    let transcript = build_conversion_transcript();
+    let frame = frame_from_bytes(&transcript);
+    let mut metadata = full_replay_metadata(&transcript);
+    for entry in &mut metadata {
+        if entry.0 == "transcript_sha256" {
+            entry.1 = "0".repeat(64);
+        }
+    }
+    let stdout = synthetic_child_stdout_owned(&frame, &metadata);
+    parse_child_output(&stdout);
 }

@@ -321,3 +321,105 @@ fn serving_outputs_are_deterministic_across_repeats_permutations_and_calls() {
         );
     }
 }
+
+#[test]
+fn converted_profile_b_repeated_conversion_and_serving_are_deterministic() {
+    use seqvex::foundation::observation::Observation;
+    use seqvex::foundation::state::StateModel;
+    use seqvex::models::trees::gradient_boosting::GradientBoostingClassifier;
+
+    let features = literal64();
+    let unbalanced_labels = [0u8, 0, 0, 1];
+    let source =
+        fit_classifier_f64(&features, &unbalanced_labels, &[0, 1, 2, 3], &spec64(1)).unwrap();
+    let permuted_source =
+        fit_classifier_f64(&features, &unbalanced_labels, &[3, 1, 2, 0], &spec64(1)).unwrap();
+    assert_eq!(
+        node_bits64_trees(&source),
+        node_bits64_trees(&permuted_source)
+    );
+
+    let source_before = source.clone();
+    let first = source.to_serving_f32().unwrap();
+    let second = source.to_serving_f32().unwrap();
+    let permuted_conversion = permuted_source.to_serving_f32().unwrap();
+    assert_eq!(first, source_before.to_serving_f32().unwrap());
+    assert_eq!(node_bits32_trees(&first), node_bits32_trees(&second));
+    assert_eq!(
+        node_bits32_trees(&first),
+        node_bits32_trees(&permuted_conversion)
+    );
+    assert_eq!(first.initial_score().to_bits(), 0xbf8c_9f54);
+    assert_eq!(second.initial_score().to_bits(), 0xbf8c_9f54);
+    assert_eq!(first.rounds(), 1);
+    assert_eq!(first.feature_dimension(), 1);
+    assert_eq!(first.max_predictions(), source.max_predictions());
+
+    let probes = [-1.5_f32, 0.0, 1.0, 2.0, 2.5, 5.5];
+    let semantics = |model: &GradientBoostingClassifier, value: f32| -> (u32, u32, u8, f32) {
+        let row = Vector::from_slice(&[value]);
+        let margin = model.predict_margin(&row).unwrap();
+        let probability = model.predict_probability(&row).unwrap();
+        let class = model.predict_class(&row, 0.5).unwrap();
+        let state = model
+            .update(&0.0_f32, &Observation::new(row.clone()))
+            .unwrap();
+        (margin.to_bits(), probability.to_bits(), class, state)
+    };
+    for value in probes {
+        let baseline = semantics(&first, value);
+        assert_eq!(semantics(&first, value), baseline);
+        assert_eq!(semantics(&second, value), baseline);
+        assert_eq!(semantics(&permuted_conversion, value), baseline);
+        assert_eq!(
+            semantics(&source_before.to_serving_f32().unwrap(), value),
+            baseline
+        );
+    }
+    assert_eq!(
+        source.trees().iter().map(node_bits64).collect::<Vec<_>>(),
+        source_before
+            .trees()
+            .iter()
+            .map(node_bits64)
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(source.initial_score().to_bits(), 0xbff193ea7aad030a);
+    assert_eq!(source.retained_bytes(), source_before.retained_bytes());
+}
+
+fn node_bits64_trees(
+    model: &seqvex::models::trees::gradient_boosting::GradientBoostingClassifier64,
+) -> Vec<u64> {
+    let mut out = Vec::new();
+    for tree in model.trees() {
+        out.push(tree.feature_dimension() as u64);
+        out.push(tree.nodes().len() as u64);
+        for (tag, feature, threshold, left, right) in node_bits64(tree) {
+            out.push(u64::from(tag));
+            out.push(feature as u64);
+            out.push(threshold);
+            out.push(left as u64);
+            out.push(right as u64);
+        }
+    }
+    out
+}
+
+fn node_bits32_trees(
+    model: &seqvex::models::trees::gradient_boosting::GradientBoostingClassifier,
+) -> Vec<u64> {
+    let mut out = Vec::new();
+    for tree in model.trees() {
+        out.push(tree.feature_dimension() as u64);
+        out.push(tree.nodes().len() as u64);
+        for (tag, feature, threshold, left, right) in node_bits32(tree) {
+            out.push(u64::from(tag));
+            out.push(feature as u64);
+            out.push(u64::from(threshold));
+            out.push(left as u64);
+            out.push(right as u64);
+        }
+    }
+    out
+}

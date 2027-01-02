@@ -7,6 +7,7 @@
 
 mod admission;
 mod build;
+mod convert;
 pub(crate) mod error;
 pub(crate) mod fit;
 mod memory;
